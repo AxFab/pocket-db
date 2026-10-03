@@ -18,6 +18,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A lock left by the same PID blocked `open()` after a container restart** — the
+  lock file held only a PID, and a lock whose PID equalled the current process's own
+  was always treated as live. A service in Docker that restarts gets the same PID
+  again (often PID 1), found its own previous lock and refused to open. The lock
+  file now contains `pid:hostname` (legacy PID-only locks are still understood) and
+  the process tracks the lock paths it holds in memory: a lock with our own PID and
+  hostname that this process does not hold is reclaimed, while a second open of the
+  same path in the same process, a lock from another hostname, or a legacy lock with
+  a live PID are still refused. The blocked error now includes the hostname. See
+  [ADR 0010](docs/adr/0010-single-process-file-lock.md) and the `File locking`
+  section of the README for the decision table and known limitations
+  (`worker_threads`, shared volumes, manual removal of a surviving lock).
+- **A lock held by a process of another user was treated as stale** — the liveness
+  probe (`process.kill(pid, 0)`) throws `EPERM` for a live process we are not allowed
+  to signal, which was interpreted as "dead". `EPERM` now means alive; only `ESRCH`
+  (and other errors) mean dead.
+- **`FileLock.acquire()` leaked an empty lock file and file descriptor if writing the
+  lock content failed** — it now closes and removes the file before rethrowing.
 - **A crash mid-write could make the whole database permanently unopenable** —
   `open()` previously threw on any incomplete or CRC-invalid record, including
   the one, unavoidable case an append-only, crash-oriented design should

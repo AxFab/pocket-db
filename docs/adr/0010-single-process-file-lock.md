@@ -78,6 +78,31 @@ coordination protocol:
   writes are synchronous and unqueued; the lock exists to keep *other
   processes* out, not to serialize writes within one process.
 
+## Amendment: lock identity (`pid:hostname`) and own-PID reclaim
+
+The original lock held only a PID, so a lock whose PID equalled the current
+process's own PID was always treated as live. That broke a common deployment:
+a service in a Docker container restarts, gets the same PID again (often
+PID 1), finds its own previous lock and refuses to open.
+
+- The lock file now holds `pid:hostname` (`os.hostname()`). Legacy PID-only
+  locks are still parsed; they never match a hostname, so they are only
+  reclaimed when their PID is dead.
+- A module-level `Set` of resolved lock paths held by this process (the
+  "registry") distinguishes a real double open (path in the registry:
+  blocked) from a lock left by a previous incarnation (same hostname and PID,
+  path not in the registry: reclaimed). A lock from another hostname is never
+  reclaimed, since its PID belongs to another PID namespace.
+- The full decision table is documented on `decideLockAction()` in
+  `src/storage/file-lock.ts` and in [storage.md](../storage.md).
+- A `startTime` in the lock was considered and rejected: the registry already
+  detects a restart (memory is empty afterwards), and `startTime` cannot
+  distinguish the cases where the registry fails anyway.
+- Accepted limitations: per-worker registries under `worker_threads`; two
+  containers with the same fixed hostname and PID sharing a volume; and a
+  surviving stale lock (e.g. new hostname on a persistent volume) is removed
+  manually — no TTL, heartbeat or `force` option for now.
+
 ## Alternatives Considered
 
 - **OS-level advisory file locking** (`flock`/`fcntl` locks via a native

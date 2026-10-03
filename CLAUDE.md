@@ -16,6 +16,7 @@ npm run build        # compile TypeScript → dist/ (ESM + CJS, see below)
 npm test             # run all tests directly from .ts via tsx, no build needed
 npm run test:coverage # same, with Node's native coverage instrumentation
 npm run bench        # run the benchmark suite (separate "benchmarks" workspace)
+npm run bench:lock --workspace benchmarks  # file-lock micro-benchmark (acquire/reclaim/parse)
 npm run lint         # eslint .
 ```
 
@@ -79,7 +80,7 @@ Reading a document later means calling `readOperationAtOffset(offset)` — only 
 
 ### File Lock (`src/storage/file-lock.ts`)
 
-`FileLock.acquire(dbPath)` creates a `.lock` file next to the database using `openSync` with the `wx` (exclusive create) flag. The lock file contains the process PID. On conflict it reads the existing PID and checks if that process is alive via `process.kill(pid, 0)`. A stale lock (dead process) is removed and the acquire retried. `lock.release()` unlinks the lock file.
+`FileLock.acquire(dbPath)` creates a `.lock` file next to the database using `openSync` with the `wx` (exclusive create) flag. The lock file contains `pid:hostname` (legacy PID-only locks are still understood). On conflict `decideLockAction()` (a pure function, decision table in its TSDoc) decides between blocked and reclaim from the PID, the hostname and a module-level registry of lock paths held by this process: a lock with our own PID and hostname is reclaimed only when the path is not in the registry (restarted container reusing PID 1), otherwise liveness is checked via `process.kill(pid, 0)`. A stale lock is removed and the acquire retried. `lock.release()` unlinks the lock file.
 
 `open()` acquires the lock before opening storage and passes the lock instance to `PocketDatabase`, which releases it in `close()`.
 
@@ -301,7 +302,7 @@ pocketDb("./data.pdb")
 - `sort()` on cursor (up to 4 fields, ascending/descending, stable missing-value semantics)
 - `skip()` and `limit()` on cursor
 - Manual compaction (`db.compact()`)
-- Single-process file lock (`.lock` file with PID + stale detection)
+- Single-process file lock (`.lock` file with `pid:hostname` + in-process registry + stale detection)
 - Bulk-range-read optimization (`readBulkRange`) for multi-candidate scans and index rebuild/refresh — bounded to the candidate span, not the whole file (see [ADR 0016](docs/adr/0016-bounded-candidate-range-read.md))
 - `skip()` match-all fast path — O(1) instead of O(skipCount) document reads when the residual query is match-all
 - Bounded-memory streaming replay (`readOperations()`, 8MiB sliding window) — `open()`/`stats()`/`compact()` peak memory no longer scales with file size (see [ADR 0017](docs/adr/0017-streaming-replay-buffer.md))

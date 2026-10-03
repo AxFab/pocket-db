@@ -167,14 +167,38 @@ query planner.
 Pocket DB is designed as a single-process embedded database.
 
 `open()` acquires a `.lock` file next to the database (created with the
-exclusive `wx` flag, containing the writer's PID) before opening storage, and
-releases it in `close()` — including when `open()` itself fails partway
-through, so a bad open never leaves the file permanently locked. If the lock
-file already exists, Pocket DB reads the PID inside it and checks whether that
-process is still alive (`process.kill(pid, 0)`); a stale lock left behind by a
-crashed process is removed and acquisition retried (bounded to a few attempts
-before throwing). A live conflicting process causes `open()` to throw
-immediately, naming the holding PID.
+exclusive `wx` flag, containing `pid:hostname` of the writer) before opening
+storage, and releases it in `close()` — including when `open()` itself fails
+partway through, so a bad open never leaves the file permanently locked. Locks
+written by earlier versions contain only the PID (legacy format) and are still
+understood. The lock paths held by the current process are also tracked in a
+module-level in-memory registry (`Set` of `path.resolve()`d lock paths), added
+on acquisition and removed on release.
+
+If the lock file already exists, Pocket DB decides whether it is stale
+(a stale lock is removed and acquisition retried, bounded to a few attempts
+before throwing):
+
+| Lock content | Condition | Result |
+|---|---|---|
+| legacy (PID only) | PID not alive | reclaim |
+| legacy (PID only) | PID alive, including our own PID | blocked (no hostname to decide) |
+| `pid:hostname` | hostname differs from ours | blocked (the PID belongs to another namespace) |
+| `pid:hostname` | same hostname, other PID, alive | blocked |
+| `pid:hostname` | same hostname, other PID, dead | reclaim |
+| `pid:hostname` | same hostname, our PID, path in registry | blocked (double open in this process) |
+| `pid:hostname` | same hostname, our PID, path not in registry | reclaim (previous incarnation of this process, e.g. a restarted container reusing PID 1) |
+
+Liveness is checked with `process.kill(pid, 0)`. Content that cannot be parsed
+(empty, non-numeric PID) is treated as stale. A blocked `open()` throws
+immediately, naming the lock path and the holding PID and hostname.
+
+Limitations: each `worker_threads` worker has its own registry (a worker may
+wrongly reclaim another worker's lock); two containers with the same fixed
+hostname, PID and a shared volume would reclaim each other's lock; and a lock
+that survives (for example after a container is recreated with a new hostname
+on a persistent volume) must be deleted manually — there is no TTL, heartbeat
+or `force` option. See [ADR 0010](adr/0010-single-process-file-lock.md).
 
 This prevents two processes from opening the same file concurrently, but
 Pocket DB still supports only one writer at a time — there is no multi-process

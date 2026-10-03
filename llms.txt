@@ -57,7 +57,7 @@ same-named projects above) that they are worth stating plainly:
   MongoDB — there is no runtime validation layer. TypeScript types only help
   at compile time on the caller's side.
 - **"Multiple processes can write to the same file safely."** False, and not
-  a goal. A `.lock` file (PID-checked, stale locks auto-reclaimed) enforces
+  a goal. A `.lock` file (`pid:hostname`, PID-checked, stale locks auto-reclaimed — including a restarted process's own previous lock) enforces
   single-process access; a second process opening the same file — for
   reading or writing — is refused outright rather than allowed to race. See
   [ADR 0010](docs/adr/0010-single-process-file-lock.md).

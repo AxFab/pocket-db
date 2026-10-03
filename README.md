@@ -394,7 +394,20 @@ if (db.recovered) {
 
 ## File locking
 
-`pocketDb()` creates a `.lock` file next to the database file. A second `pocketDb()` on the same path from a different process will throw. Stale locks left by crashed processes are detected via PID check and cleared automatically.
+`pocketDb()` creates a `.lock` file next to the database file. A second `pocketDb()` on the same path — from another process, or from the same process while the first handle is still open — will throw. Stale locks are detected and cleared automatically.
+
+The lock file contains `pid:hostname` (for example `1:3f9c2a1b7d4e`). Locks written by earlier versions contain only the PID and are still understood. A lock is reclaimed when:
+
+- its PID is dead (same hostname, or legacy PID-only lock), or
+- it carries **this process's own PID and hostname** but this process does not currently hold the path. This is the typical Docker case: the container restarts, the service gets the same PID again (often PID 1) and finds its own previous lock.
+
+A lock is **never** reclaimed when it comes from another hostname (its PID belongs to another machine or container and proves nothing), or when its PID is alive. A blocked open throws an error naming the lock path, PID and hostname.
+
+Known limitations (a lock that survives must be deleted by hand; there is no TTL, heartbeat or `force` option):
+
+- **`worker_threads`:** each worker keeps its own in-memory registry of held locks. Workers opening the same file share the PID and hostname but see an empty registry, so one worker may wrongly reclaim another worker's lock.
+- **Two containers with the same fixed hostname, the same PID and a shared volume** would reclaim each other's lock. This is an atypical setup, and a simple file lock does not support sharing a volume between instances anyway.
+- **A container recreated with a new hostname on a persistent volume** finds the old lock still held. This is the safe behaviour: delete the `.lock` file manually.
 
 Pocket DB is designed for **single-process use**. Multiple concurrent writers on the same file are not supported.
 
