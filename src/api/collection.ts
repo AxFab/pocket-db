@@ -34,6 +34,7 @@ import type {
   DistinctOptions,
   DropIndexResult,
   DropResult,
+  IndexInfo,
   InsertManyResult,
   InsertOneResult,
   ReplaceOneResult,
@@ -84,12 +85,16 @@ export class PocketCollection implements Collection {
     return this.indexManager.definitions;
   }
 
-  getIndexes(): { name: string; type: string; unique: boolean }[] {
-    return this.indexManager.definitions.map((def) => ({
-      name: def.field,
-      type: def.type,
-      unique: def.unique
-    }));
+  getIndexes(): IndexInfo[] {
+    return this.indexManager.definitions.map((def) => {
+      const info: IndexInfo = { name: def.field, type: def.type, unique: def.unique };
+
+      if (def.partialFilterExpression !== undefined) {
+        info.partialFilterExpression = def.partialFilterExpression;
+      }
+
+      return info;
+    });
   }
 
   existsIndex(name: string): boolean {
@@ -501,7 +506,7 @@ export class PocketCollection implements Collection {
     this.assertNotDropped();
     const unique = options.unique ?? false;
     const alreadyExists = this.indexes.some((index) => index.field === field && index.type === options.type);
-    const definition = this.createIndexInMemory(field, options.type, unique);
+    const definition = this.createIndexInMemory(field, options.type, unique, options.partialFilterExpression);
 
     if (!alreadyExists) {
       this.storage.appendOperation(
@@ -510,17 +515,24 @@ export class PocketCollection implements Collection {
           collectionId: this.id,
           field: definition.field,
           type: definition.type,
-          unique: definition.unique
+          unique: definition.unique,
+          partialFilterExpression: definition.partialFilterExpression
         })
       );
     }
 
-    return {
+    const result: CreateIndexResult = {
       acknowledged: true,
       field: definition.field,
       type: definition.type,
       unique: definition.unique
     };
+
+    if (definition.partialFilterExpression !== undefined) {
+      result.partialFilterExpression = definition.partialFilterExpression;
+    }
+
+    return result;
   }
 
   existsId(id: string): boolean {
@@ -541,8 +553,13 @@ export class PocketCollection implements Collection {
     this.cache?.invalidate(id);
   }
 
-  createIndexFromReplay(field: string, type: SecondaryIndexType, unique: boolean): void {
-    this.createIndexInMemory(field, type, unique);
+  createIndexFromReplay(
+    field: string,
+    type: SecondaryIndexType,
+    unique: boolean,
+    partialFilterExpression?: Query
+  ): void {
+    this.createIndexInMemory(field, type, unique, partialFilterExpression);
   }
 
   dropFromReplay(): void {
@@ -715,10 +732,15 @@ export class PocketCollection implements Collection {
     this.cache?.set(id, offset, document);
   }
 
-  private createIndexInMemory(field: string, type: SecondaryIndexType, unique: boolean): SecondaryIndexDefinition {
+  private createIndexInMemory(
+    field: string,
+    type: SecondaryIndexType,
+    unique: boolean,
+    partialFilterExpression?: Query
+  ): SecondaryIndexDefinition {
     assertIndexField(field);
     const isNewIndex = !this.indexManager.hasIndex(field);
-    const definition = this.indexManager.createIndex(field, type, unique);
+    const definition = this.indexManager.createIndex(field, type, unique, partialFilterExpression);
     this.rebuildIndex(definition);
 
     // Only a brand-new unique index can contain pre-existing duplicates — once

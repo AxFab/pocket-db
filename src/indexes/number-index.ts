@@ -1,51 +1,90 @@
-import type { DocumentRecord, FieldPredicate } from "../search/index.js";
-import type { IndexCandidate, IndexDefinition, QueryIndex } from "./types.js";
+import { evaluateCompiledQuery, type CompiledQuery, type DocumentRecord, type FieldPredicate, type Query } from "../search/index.js";
+import { collectIndexKeys } from "./index-keys.js";
+import { compilePartialFilter } from "./partial-filter.js";
+import type { IndexCandidate, SecondaryIndex, SecondaryIndexDefinition } from "./types.js";
 
-export class NumberIndex implements QueryIndex {
-  readonly definition: IndexDefinition;
+function isFiniteNumber(candidate: unknown): candidate is number {
+  return typeof candidate === "number" && Number.isFinite(candidate);
+}
+
+/**
+ * Secondary index over a number field.
+ *
+ * - **Multikey:** an array-valued field is indexed once per distinct finite
+ *   number element (other elements are skipped), so `{ scores: { $gt: 90 } }`
+ *   finds documents with at least one score above 90.
+ * - **Partial:** with a `partialFilterExpression`, only documents matching the
+ *   filter are indexed.
+ * - **Unique:** with `unique`, no two documents may share a key (a document
+ *   may repeat a value within its own array).
+ */
+export class NumberIndex implements SecondaryIndex {
+  readonly definition: SecondaryIndexDefinition;
+  readonly partialFilter: CompiledQuery | null;
   private readonly values = new Map<number, Map<string, IndexCandidate>>();
-  private readonly valuesById = new Map<string, number>();
+  /** Reverse map: the keys each document is currently stored under, used to remove it. */
+  private readonly keysById = new Map<string, number[]>();
   private sortedValues: number[] = [];
 
-  constructor(field: string, unique = false) {
+  constructor(field: string, unique = false, partialFilterExpression?: Query) {
+    const filter = partialFilterExpression === undefined ? null : compilePartialFilter(partialFilterExpression);
+
     this.definition = { field, type: "number", unique };
+    this.partialFilter = filter?.compiled ?? null;
+
+    if (filter) {
+      this.definition.partialFilterExpression = filter.expression;
+    }
+  }
+
+  keysFor(document: DocumentRecord): number[] {
+    if (this.partialFilter && !evaluateCompiledQuery(this.partialFilter, document)) {
+      return [];
+    }
+
+    return collectIndexKeys(document[this.definition.field], isFiniteNumber);
   }
 
   add(document: DocumentRecord, candidate: IndexCandidate): void {
-    const value = document[this.definition.field];
+    const keys = this.keysFor(document);
 
-    if (typeof value !== "number" || !Number.isFinite(value)) {
+    if (keys.length === 0) {
       return;
     }
 
-    let candidates = this.values.get(value);
+    for (const key of keys) {
+      let candidates = this.values.get(key);
 
-    if (!candidates) {
-      candidates = new Map();
-      this.values.set(value, candidates);
-      insertSorted(this.sortedValues, value);
+      if (!candidates) {
+        candidates = new Map();
+        this.values.set(key, candidates);
+        insertSorted(this.sortedValues, key);
+      }
+
+      candidates.set(candidate.id, candidate);
     }
 
-    candidates.set(candidate.id, candidate);
-    this.valuesById.set(candidate.id, value);
+    this.keysById.set(candidate.id, keys);
   }
 
   remove(id: string): void {
-    const value = this.valuesById.get(id);
+    const keys = this.keysById.get(id);
 
-    if (value === undefined) {
+    if (keys === undefined) {
       return;
     }
 
-    const candidates = this.values.get(value);
-    candidates?.delete(id);
+    for (const key of keys) {
+      const candidates = this.values.get(key);
+      candidates?.delete(id);
 
-    if (candidates?.size === 0) {
-      this.values.delete(value);
-      this.sortedValues = this.sortedValues.filter((entry) => entry !== value);
+      if (candidates?.size === 0) {
+        this.values.delete(key);
+        removeSorted(this.sortedValues, key);
+      }
     }
 
-    this.valuesById.delete(id);
+    this.keysById.delete(id);
   }
 
   update(document: DocumentRecord, candidate: IndexCandidate): void {
@@ -55,26 +94,16 @@ export class NumberIndex implements QueryIndex {
 
   clearContents(): void {
     this.values.clear();
-    this.valuesById.clear();
+    this.keysById.clear();
     this.sortedValues = [];
   }
 
   findOwner(document: DocumentRecord, excludeId?: string): string | undefined {
-    const value = document[this.definition.field];
-
-    if (typeof value !== "number" || !Number.isFinite(value)) {
-      return undefined;
-    }
-
-    const candidates = this.values.get(value);
-
-    if (!candidates) {
-      return undefined;
-    }
-
-    for (const id of candidates.keys()) {
-      if (id !== excludeId) {
-        return id;
+    for (const key of this.keysFor(document)) {
+      for (const id of this.values.get(key)?.keys() ?? []) {
+        if (id !== excludeId) {
+          return id;
+        }
       }
     }
 
@@ -134,6 +163,15 @@ interface NumberRange {
   values?: number[];
 }
 
+/**
+ * The number range / value set a predicate asks for, or `null` when the index
+ * cannot answer it.
+ *
+ * Every operand must be a finite number. An operand of another type (a string,
+ * `null`, an array...) can match documents this index does not hold — a scalar
+ * of that type, or an array containing it — so answering "no candidates" would
+ * be wrong; `null` makes the planner fall back to a scan.
+ */
 function numberPredicateRange(predicate: FieldPredicate): NumberRange | null {
   if (predicate.operators.length === 0) {
     return null;
@@ -147,47 +185,49 @@ function numberPredicateRange(predicate: FieldPredicate): NumberRange | null {
 
   for (const operator of predicate.operators) {
     if (operator.type === "eq") {
-      if (typeof operator.value !== "number" || !Number.isFinite(operator.value)) {
-        return { minExclusive, minInclusive, maxExclusive, maxInclusive, values: [] };
+      if (!isFiniteNumber(operator.value)) {
+        return null;
       }
       equalityValues = [operator.value];
       continue;
     }
 
     if (operator.type === "in") {
-      equalityValues = operator.values.filter((v): v is number => {
-        return typeof v === "number" && Number.isFinite(v);
-      });
+      if (!operator.values.every(isFiniteNumber)) {
+        return null;
+      }
+
+      equalityValues = operator.values;
       continue;
     }
 
     if (operator.type === "gt") {
-      if (typeof operator.value !== "number" || !Number.isFinite(operator.value)) {
-        return { minExclusive, minInclusive, maxExclusive, maxInclusive, values: [] };
+      if (!isFiniteNumber(operator.value)) {
+        return null;
       }
       minExclusive = Math.max(minExclusive ?? Number.NEGATIVE_INFINITY, operator.value);
       continue;
     }
 
     if (operator.type === "gte") {
-      if (typeof operator.value !== "number" || !Number.isFinite(operator.value)) {
-        return { minExclusive, minInclusive, maxExclusive, maxInclusive, values: [] };
+      if (!isFiniteNumber(operator.value)) {
+        return null;
       }
       minInclusive = Math.max(minInclusive ?? Number.NEGATIVE_INFINITY, operator.value);
       continue;
     }
 
     if (operator.type === "lt") {
-      if (typeof operator.value !== "number" || !Number.isFinite(operator.value)) {
-        return { minExclusive, minInclusive, maxExclusive, maxInclusive, values: [] };
+      if (!isFiniteNumber(operator.value)) {
+        return null;
       }
       maxExclusive = Math.min(maxExclusive ?? Number.POSITIVE_INFINITY, operator.value);
       continue;
     }
 
     if (operator.type === "lte") {
-      if (typeof operator.value !== "number" || !Number.isFinite(operator.value)) {
-        return { minExclusive, minInclusive, maxExclusive, maxInclusive, values: [] };
+      if (!isFiniteNumber(operator.value)) {
+        return null;
       }
       maxInclusive = Math.min(maxInclusive ?? Number.POSITIVE_INFINITY, operator.value);
       continue;
@@ -217,7 +257,8 @@ function numberPredicateRange(predicate: FieldPredicate): NumberRange | null {
   return { minExclusive, minInclusive, maxExclusive, maxInclusive };
 }
 
-function insertSorted(values: number[], value: number): void {
+/** Index of the first element `>= value` in an ascending array (binary search). */
+function lowerBound(values: number[], value: number): number {
   let low = 0;
   let high = values.length;
 
@@ -231,5 +272,17 @@ function insertSorted(values: number[], value: number): void {
     }
   }
 
-  values.splice(low, 0, value);
+  return low;
+}
+
+function insertSorted(values: number[], value: number): void {
+  values.splice(lowerBound(values, value), 0, value);
+}
+
+function removeSorted(values: number[], value: number): void {
+  const position = lowerBound(values, value);
+
+  if (values[position] === value) {
+    values.splice(position, 1);
+  }
 }

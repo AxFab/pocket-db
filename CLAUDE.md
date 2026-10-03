@@ -17,6 +17,7 @@ npm test             # run all tests directly from .ts via tsx, no build needed
 npm run test:coverage # same, with Node's native coverage instrumentation
 npm run bench        # run the benchmark suite (separate "benchmarks" workspace)
 npm run bench:lock --workspace benchmarks  # file-lock micro-benchmark (acquire/reclaim/parse)
+npm run bench:index --workspace benchmarks # multikey/partial index benchmark (pocket-db only)
 npm run lint         # eslint .
 ```
 
@@ -174,7 +175,7 @@ type CompiledQuery = AndPredicate | OrPredicate | NorPredicate | FieldPredicate
 - `and`: every predicate must match.
 - `or`: at least one predicate must match; empty array returns `false`.
 - `nor`: no predicate must match; empty array returns `true`.
-- `field`: evaluate all operators against the field value.
+- `field`: evaluate all operators against the field value. When the stored value is an **array**, `$eq`/`$in`/`$gt`/`$gte`/`$lt`/`$lte` match if any element matches (`$eq`/`$in` also still match the whole array), `$ne`/`$nin` are their exact negations, each operator is evaluated independently, and elements are matched one level deep (`evaluateQueryOperator`). `$exists`/`$type`/`$regex` keep whole-value semantics. `evaluateFieldOperator` keeps the scalar semantics (used by `$pull` to test elements).
 - `not`: negates the conjunction of its inner operators.
 - `ne`: strict inequality.
 - `gte` / `lte`: inclusive comparison using the same `compareValues` logic as sort.
@@ -191,11 +192,17 @@ Semantics: `$inc`/`$mul`/`$min`/`$max` require an existing number field. Array o
 
 ### Secondary Indexes (`src/indexes/`)
 
-**`StringIndex`**: maps `string field value → Map<id, candidate>`. Skips non-string fields. Answers `$eq` and `$in` predicates only; range predicates fall through to full scan.
+**`StringIndex`**: maps `string field value → Map<id, candidate>` (plus a reverse map `id → keys`). Indexes string values, and each distinct string element of an array field (multikey). Answers `$eq` and `$in` predicates only; range predicates fall through to full scan.
 
-**`NumberIndex`**: maps `number field value → Map<id, candidate>` with a maintained sorted array for range queries. Skips non-finite numbers. Answers `$eq`, `$in`, `$gt`, `$gte`, `$lt`, `$lte` predicates. `ne`, `nin`, `not`, `exists` return `null` (full scan fallback). `NumberRange` has four bounds: `minExclusive`, `minInclusive`, `maxExclusive`, `maxInclusive`.
+**`NumberIndex`**: maps `number field value → Map<id, candidate>` with a maintained sorted array for range queries. Skips non-finite numbers; indexes each distinct finite-number element of an array field (multikey). Answers `$eq`, `$in`, `$gt`, `$gte`, `$lt`, `$lte` predicates.
 
-Index definitions are persisted in the log (`idx1`). Index contents are rebuilt from the log every time the database opens (secondary indexes are not checkpointed to disk yet).
+**An index only answers operands of its own type.** `scan()` returns `null` (planner falls back to a scan) when any `$eq`/`$in`/range operand is not a string (`StringIndex`) / finite number (`NumberIndex`) — such a value can match documents the index does not hold (a scalar of another type, an array containing it), so "no candidates" would be wrong. `tests/index-equivalence.test.ts` guards that creating an index never changes `find()` results.
+
+**Multikey** is automatic (no option, no `idx1` change; `collectIndexKeys` in `index-keys.ts` does the fan-out, one level deep, de-duplicated). It is only sound because the query evaluator has MongoDB-style array semantics for every field (see Query Evaluation): any element matching satisfies `$eq`/`$in`/`$gt`/`$gte`/`$lt`/`$lte`, `$ne`/`$nin` are their negations. `SecondaryIndex.keysFor(document)` returns the keys a document is stored under (used by the unique checks); `unique` is per element.
+
+**Partial indexes.** `createIndex(field, { type, partialFilterExpression })` (`partial-filter.ts`): the filter is validated (non-empty, JSON-serialisable — no `RegExp`/`undefined`), compiled, evaluated in `keysFor`, and persisted as an optional trailing JSON section of `idx1` (marker `0x01` + U29 length + JSON; non-partial records unchanged). `IndexManager.plan()` only considers a partial index when `isFilterImpliedBy(filter, query)`: each top-level conjunct of the filter must appear structurally in the query's top-level conjuncts (no semantic implication — a miss costs speed, never correctness). `unique` on a partial index constrains only matching documents. See [ADR 0020](docs/adr/0020-multikey-and-partial-indexes.md). `ne`, `nin`, `not`, `exists` return `null` (full scan fallback). `NumberRange` has four bounds: `minExclusive`, `minInclusive`, `maxExclusive`, `maxInclusive`.
+
+Index definitions (field, type, `unique`, optional partial filter) are persisted in the log (`idx1`). Index contents are rebuilt from the log every time the database opens (secondary indexes are not checkpointed to disk yet).
 
 **`InMemoryPrimaryIndex`**: handles `_id` equality and `$in` lookups. `snapshot()` returns all `{ id, offset }` pairs for full-collection scans.
 
@@ -295,7 +302,7 @@ pocketDb("./data.pdb")
 - `insertOne` / `insertMany`, `findOne` / `find`, `updateOne` / `updateMany`, `deleteOne` / `deleteMany`
 - Update operators: `$set`, `$unset`, `$inc`, `$mul`, `$min`, `$max`, `$rename`, `$currentDate`, `$push`, `$addToSet`, `$pop`, `$pull`, `$pullAll`
 - Query operators: `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`, `$nin`, `$exists`, `$type`, `$regex`/`$options`, `$not`, `$and`, `$or`, `$nor`
-- Secondary indexes: `StringIndex` (`$eq`, `$in`) and `NumberIndex` (`$eq`, `$in`, `$gt`, `$gte`, `$lt`, `$lte`)
+- Secondary indexes: `StringIndex` (`$eq`, `$in`) and `NumberIndex` (`$eq`, `$in`, `$gt`, `$gte`, `$lt`, `$lte`), multikey over array fields (automatic) and partial (`partialFilterExpression`) — see [ADR 0020](docs/adr/0020-multikey-and-partial-indexes.md)
 - Unique indexes: `createIndex(field, { type, unique: true })`, enforced on `insertOne`/`insertMany`/`replaceOne`/`updateOne`/`updateMany`
 - `count()` on cursor, `countDocuments()` on collection
 - `distinct(field, query?, options?)` on collection (deep-equality dedup, configurable value-count limit, default 100)
@@ -331,5 +338,7 @@ When testing storage-layer behavior (e.g. crash recovery, transaction replay), t
 `existsId()` was removed from the public `Collection` interface. Tests that previously used it now use `findOne({ _id }) !== null` (with the assertion made before `db.close()` since `findOne` reads from disk).
 
 The hot-document cache is covered by `tests/document-cache.test.ts`: unit tests construct `DocumentCache` directly (imported from `src/api/document-cache.js`) to exercise offset versioning, LRU eviction, oversized-doc rejection, shrink-to-fit, and stats; integration tests go through `Collection.enableCache()` and assert priming on insert, hotness across updates, invalidation on delete, the cursor-snapshot invariant *with the cache enabled* (replace mid-cursor, still read the old version), and that mutating a returned document does not corrupt the cache. The benchmark adds a `pocket-db (relaxed-json-cache)` adapter (cache enabled via a `cache` token in the adapter mode) and a `findByIdHot (16)` case to compare against the non-cached adapter.
+
+Multikey and partial indexes are covered by `tests/multikey-index.test.ts`, `tests/partial-index.test.ts` (including the planner's implication rule) and `tests/array-query-semantics.test.ts` (the evaluator), plus `tests/index-equivalence.test.ts`, a differential test asserting that creating any kind of index never changes `find()` results across mixed-type data. `idx1` payload round trips live in `tests/index-operation.test.ts`. The benchmark for these is `benchmarks/index-features.ts` (pocket-db only, like `unique`: the comparison adapters have no equivalent).
 
 Unique indexes are covered by `tests/unique-index.test.ts`: creation-time checks (default non-unique, creating over empty/conflict-free/conflicting collections, type/missing-field exemptions, re-creating with a mismatched `unique` flag), write-path enforcement across `insertOne`/`insertMany`/`replaceOne`/`updateOne`/`updateMany` (including in-batch collisions and "keep my own value" cases), and persistence across reopen and `compact()`. The cross-engine benchmark suite (`benchmarks/`) was intentionally left untouched — `unique` is a pocket-db-only construct not shared by the comparison adapters (SQLite, lowdb, LokiJS, JSON-file), and the existing `BenchDocument` schema has no field that's naturally unique per document.

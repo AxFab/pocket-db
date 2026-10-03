@@ -1,4 +1,4 @@
-import type { CompiledQuery, DocumentRecord, FieldPredicate } from "../search/index.js";
+import type { CompiledQuery, DocumentRecord, FieldPredicate, Query } from "../search/index.js";
 
 export type IndexType = "$id" | "string" | "number";
 export type SecondaryIndexType = Exclude<IndexType, "$id">;
@@ -8,6 +8,11 @@ export interface IndexDefinition {
   type: IndexType;
   /** Whether this index rejects writes that would duplicate a value already held by another document. */
   unique: boolean;
+  /**
+   * When present, only documents matching this filter are indexed (a *partial*
+   * index). Absent for an ordinary index that holds every eligible document.
+   */
+  partialFilterExpression?: Query;
 }
 
 export interface SecondaryIndexDefinition {
@@ -15,6 +20,8 @@ export interface SecondaryIndexDefinition {
   type: SecondaryIndexType;
   /** Whether this index rejects writes that would duplicate a value already held by another document. */
   unique: boolean;
+  /** Filter restricting which documents are indexed (see {@link IndexDefinition.partialFilterExpression}). */
+  partialFilterExpression?: Query;
 }
 
 export interface IndexCandidate {
@@ -55,6 +62,29 @@ export interface QueryIndex {
    * is first created over a collection that may already contain duplicates.
    */
   findDuplicate(): string[] | undefined;
+}
+
+/**
+ * A user-created single-field index (`StringIndex` / `NumberIndex`).
+ *
+ * Secondary indexes are *multikey*: an array-valued field contributes one key
+ * per distinct element of the index's type. They may also be *partial*, in
+ * which case only documents matching {@link SecondaryIndex.partialFilter} are
+ * indexed.
+ */
+export interface SecondaryIndex extends QueryIndex {
+  readonly definition: SecondaryIndexDefinition;
+
+  /** Compiled `partialFilterExpression`, or `null` for an index over every document. */
+  readonly partialFilter: CompiledQuery | null;
+
+  /**
+   * The keys `document` would be stored under in this index: `[]` when the
+   * document does not match the partial filter or its field holds nothing of
+   * the index's type, one key for a scalar, one per distinct element for an
+   * array. Used by the unique-constraint checks.
+   */
+  keysFor(document: DocumentRecord): Array<string | number>;
 }
 
 export interface PrimaryIndex extends QueryIndex {

@@ -1,3 +1,4 @@
+import type { Query } from "../search/index.js";
 import { randomBytes } from "node:crypto";
 import {
   decodeNewCollectionPayload,
@@ -318,7 +319,12 @@ export class PocketDatabase implements Database {
         throw new Error("Invalid create index operation: unknown collection identifier.");
       }
 
-      collection.createIndexFromReplay(indexOperation.field, indexOperation.type, indexOperation.unique);
+      collection.createIndexFromReplay(
+        indexOperation.field,
+        indexOperation.type,
+        indexOperation.unique,
+        indexOperation.partialFilterExpression as Query | undefined
+      );
       return;
     }
 

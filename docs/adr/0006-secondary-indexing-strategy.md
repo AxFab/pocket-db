@@ -2,7 +2,11 @@
 
 ## Status
 
-Accepted (V1). Compound indexes and `$or`/`$nor` index support planned for
+Accepted (V1). Extended by [ADR 0020](0020-multikey-and-partial-indexes.md):
+array fields are now indexed element by element (multikey), partial indexes
+exist, and an index no longer answers an operand of a different type with "no
+candidates" (the "silently skipped" behaviour for arrays described below is
+superseded). Compound indexes and `$or`/`$nor` index support planned for
 later versions (see Consequences).
 
 ## Context

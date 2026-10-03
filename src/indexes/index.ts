@@ -9,6 +9,7 @@ export type {
   PrimaryIndex,
   QueryIndex,
   QueryPlan,
+  SecondaryIndex,
   SecondaryIndexDefinition,
   SecondaryIndexType
 } from "./types.js";

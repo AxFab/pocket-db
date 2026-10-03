@@ -109,6 +109,10 @@ the dropped collection.
 1 byte    unique flag (0 = false, 1 = true)
 U29       field name byte length
 N bytes   field name, UTF-8
+[ optional partial filter section, present only for partial indexes:
+  1 byte    marker (0x01)
+  U29       filter byte length
+  N bytes   filter expression, JSON (UTF-8) ]
 padding   zero bytes until payload is aligned to 4 bytes
 ```
 
@@ -122,6 +126,16 @@ checked against it (see [indexes.md](indexes.md#unique-indexes)) before its
 `put1` record is appended. This is a V1.1 addition to the `idx1` payload —
 files written before it lack the byte entirely, so the format is not backward
 compatible with pre-unique-index database files.
+
+The optional **partial filter section** holds a `partialFilterExpression` (see
+[indexes.md](indexes.md#partial-indexes)). Padding is always zero, so a
+non-zero byte right after the field name unambiguously starts the section. An
+ordinary (non-partial) index is written with no section at all — byte for byte
+what earlier versions wrote — so a database that never uses partial indexes
+stays readable by older versions. A database containing a partial index is not
+readable by versions that predate them (they reject the record as an
+unrecognised layout). Multikey indexing needs no format change: it is a
+property of how index contents are built from documents, not of the definition.
 
 ### `dix1` — Drop Index
 

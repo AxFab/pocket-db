@@ -86,8 +86,8 @@ Decision Records) — see the docs list below.
   policy, durability options.
 - [File format](docs/file-format.md): binary record layout, U29 encoding,
   document identifiers.
-- [Indexes](docs/indexes.md): primary index, StringIndex, NumberIndex, unique
-  constraints, query planner.
+- [Indexes](docs/indexes.md): primary index, StringIndex, NumberIndex, multikey
+  (array) indexing, partial indexes, unique constraints, query planner.
 - [Query & update model](docs/query.md): every query and update operator,
   cursor/sort/skip/limit semantics.
 - [Hot-document cache](docs/cache.md): LRU cache internals and benchmarks.

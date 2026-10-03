@@ -188,9 +188,9 @@ collection.replaceOne(doc & { _id }): ReplaceOneResult
 collection.deleteOne(id | query): DeleteOneResult
 collection.deleteMany(query?): DeleteManyResult
 
-collection.createIndex(field, { type: "string" | "number", unique?: boolean }): CreateIndexResult
+collection.createIndex(field, { type: "string" | "number", unique?: boolean, partialFilterExpression?: Query }): CreateIndexResult
 collection.dropIndex(field): DropIndexResult
-collection.getIndexes(): { name: string; type: string; unique: boolean }[]
+collection.getIndexes(): { name: string; type: string; unique: boolean; partialFilterExpression?: Query }[]
 collection.existsIndex(name: string): boolean
 collection.drop(): DropResult
 
@@ -219,8 +219,8 @@ Queries are plain objects. A bare value is shorthand for `$eq`.
 
 | Operator | Description |
 |----------|-------------|
-| `$eq` | Strict equality (no type coercion) |
-| `$ne` | Not equal |
+| `$eq` | Strict equality (no type coercion); on an array field, any element (or the whole array) equal |
+| `$ne` | Not equal (on an array field: no element equal) |
 | `$gt` / `$gte` | Greater than / greater than or equal |
 | `$lt` / `$lte` | Less than / less than or equal |
 | `$in` | Field value is in the given array |
@@ -301,11 +301,26 @@ users.createIndex("age",  { type: "number" });
 // Unique: rejects any write that would duplicate an existing value
 users.createIndex("email", { type: "string", unique: true });
 
+// Multikey: array fields are indexed element by element (automatic)
+posts.createIndex("tags", { type: "string" });
+posts.find({ tags: "typescript" });          // posts whose tags array contains "typescript"
+
+// Partial: only index documents matching a filter
+users.createIndex("email", {
+  type: "string",
+  unique: true,
+  partialFilterExpression: { deletedAt: { $exists: false } }  // unique among non-deleted users
+});
+
 // Drop
 users.dropIndex("role");
 ```
 
 `StringIndex` supports `$eq` and `$in` lookups. `NumberIndex` additionally supports `$gt`, `$gte`, `$lt`, `$lte` range scans. The query planner automatically picks the most selective available index for each query.
+
+**Multikey.** An array field is indexed once per distinct element of the index's type, so `find({ tags: "x" })` and `{ scores: { $gt: 90 } }` use the index. This relies on MongoDB-style array matching in queries (any element matching is enough, for indexed or unindexed fields — see [docs/query.md](docs/query.md#array-fields)).
+
+**Partial.** `partialFilterExpression` (any query, stored as JSON — no `RegExp` instances) restricts the index to matching documents. The planner only uses a partial index for a query that itself contains each top-level condition of the filter (same field, operator and operand); other queries use another index or a full scan, with identical results. With `unique`, only matching documents are constrained. See [docs/indexes.md](docs/indexes.md#partial-indexes).
 
 `unique: true` (default `false`) turns an index into a uniqueness constraint, checked on every `insertOne`/`insertMany`/`replaceOne`/`updateOne`/`updateMany` before the write is committed. Only values matching the index's own type participate — a missing field or a value of a different type never conflicts. Creating a unique index over a collection that already has conflicting values throws and leaves the collection unchanged. See [docs/indexes.md](docs/indexes.md#unique-indexes) for details.
 

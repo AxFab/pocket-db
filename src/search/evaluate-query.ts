@@ -21,8 +21,58 @@ export function evaluateCompiledQuery(query: CompiledQuery, document: DocumentRe
     case "field": {
       const hasField = Object.hasOwn(document, query.field);
       const value = document[query.field];
-      return query.operators.every((op) => evaluateFieldOperator(op, value, hasField));
+      return query.operators.every((op) => evaluateQueryOperator(op, value, hasField));
     }
+  }
+}
+
+/**
+ * Evaluates one operator of a *query* against a stored field value, with
+ * MongoDB-style array semantics: when the stored value is an array,
+ * `$eq`, `$in`, `$gt`, `$gte`, `$lt` and `$lte` also match when **any element**
+ * of the array matches (`$eq`/`$in` additionally still match the whole array),
+ * and `$ne`/`$nin` are their exact negations. Each operator of a field
+ * condition is evaluated independently, so `{ $gt: 1, $lt: 5 }` on an array is
+ * satisfied when some element is `> 1` and some (possibly other) element is `< 5`.
+ *
+ * `$exists`, `$regex` and `$type` keep their whole-value meaning (`$type:
+ * "array"` must still see the array itself); `$not` negates the array-aware
+ * result of its inner operators.
+ *
+ * Array elements are only matched one level deep (an array nested in an array
+ * is compared as a whole value, never flattened).
+ *
+ * This is what makes multikey indexes sound: an index entry per array element
+ * can only narrow candidates if the residual query accepts those same
+ * documents. {@link evaluateFieldOperator} keeps the scalar semantics, which
+ * `$pull` relies on to test individual elements.
+ */
+function evaluateQueryOperator(operator: FieldOperator, value: QueryValue, hasField: boolean): boolean {
+  if (operator.type === "not") {
+    return !operator.operators.every((op) => evaluateQueryOperator(op, value, hasField));
+  }
+
+  if (!Array.isArray(value)) {
+    return evaluateFieldOperator(operator, value, hasField);
+  }
+
+  switch (operator.type) {
+    case "eq":
+    case "gt":
+    case "gte":
+    case "lt":
+    case "lte":
+    case "in":
+      return evaluateFieldOperator(operator, value, hasField) || value.some((element) => evaluateFieldOperator(operator, element, true));
+
+    case "ne":
+      return !evaluateQueryOperator({ type: "eq", value: operator.value }, value, hasField);
+
+    case "nin":
+      return !evaluateQueryOperator({ type: "in", values: operator.values }, value, hasField);
+
+    default:
+      return evaluateFieldOperator(operator, value, hasField);
   }
 }
 

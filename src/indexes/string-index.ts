@@ -1,48 +1,87 @@
-import type { DocumentRecord, FieldPredicate } from "../search/index.js";
-import type { IndexCandidate, IndexDefinition, QueryIndex } from "./types.js";
+import { evaluateCompiledQuery, type CompiledQuery, type DocumentRecord, type FieldPredicate, type Query } from "../search/index.js";
+import { collectIndexKeys } from "./index-keys.js";
+import { compilePartialFilter } from "./partial-filter.js";
+import type { IndexCandidate, SecondaryIndex, SecondaryIndexDefinition } from "./types.js";
 
-export class StringIndex implements QueryIndex {
-  readonly definition: IndexDefinition;
+function isString(candidate: unknown): candidate is string {
+  return typeof candidate === "string";
+}
+
+/**
+ * Secondary index over a string field.
+ *
+ * - **Multikey:** an array-valued field is indexed once per distinct string
+ *   element (non-string elements are skipped), so `{ tags: "x" }` finds
+ *   documents whose `tags` array contains `"x"`.
+ * - **Partial:** with a `partialFilterExpression`, only documents matching the
+ *   filter are indexed.
+ * - **Unique:** with `unique`, no two documents may share a key (a document
+ *   may repeat a value within its own array).
+ */
+export class StringIndex implements SecondaryIndex {
+  readonly definition: SecondaryIndexDefinition;
+  readonly partialFilter: CompiledQuery | null;
   private readonly values = new Map<string, Map<string, IndexCandidate>>();
-  private readonly valuesById = new Map<string, string>();
+  /** Reverse map: the keys each document is currently stored under, used to remove it. */
+  private readonly keysById = new Map<string, string[]>();
 
-  constructor(field: string, unique = false) {
+  constructor(field: string, unique = false, partialFilterExpression?: Query) {
+    const filter = partialFilterExpression === undefined ? null : compilePartialFilter(partialFilterExpression);
+
     this.definition = { field, type: "string", unique };
+    this.partialFilter = filter?.compiled ?? null;
+
+    if (filter) {
+      this.definition.partialFilterExpression = filter.expression;
+    }
+  }
+
+  keysFor(document: DocumentRecord): string[] {
+    if (this.partialFilter && !evaluateCompiledQuery(this.partialFilter, document)) {
+      return [];
+    }
+
+    return collectIndexKeys(document[this.definition.field], isString);
   }
 
   add(document: DocumentRecord, candidate: IndexCandidate): void {
-    const value = document[this.definition.field];
+    const keys = this.keysFor(document);
 
-    if (typeof value !== "string") {
+    if (keys.length === 0) {
       return;
     }
 
-    let candidates = this.values.get(value);
+    for (const key of keys) {
+      let candidates = this.values.get(key);
 
-    if (!candidates) {
-      candidates = new Map();
-      this.values.set(value, candidates);
+      if (!candidates) {
+        candidates = new Map();
+        this.values.set(key, candidates);
+      }
+
+      candidates.set(candidate.id, candidate);
     }
 
-    candidates.set(candidate.id, candidate);
-    this.valuesById.set(candidate.id, value);
+    this.keysById.set(candidate.id, keys);
   }
 
   remove(id: string): void {
-    const value = this.valuesById.get(id);
+    const keys = this.keysById.get(id);
 
-    if (value === undefined) {
+    if (keys === undefined) {
       return;
     }
 
-    const candidates = this.values.get(value);
-    candidates?.delete(id);
+    for (const key of keys) {
+      const candidates = this.values.get(key);
+      candidates?.delete(id);
 
-    if (candidates?.size === 0) {
-      this.values.delete(value);
+      if (candidates?.size === 0) {
+        this.values.delete(key);
+      }
     }
 
-    this.valuesById.delete(id);
+    this.keysById.delete(id);
   }
 
   update(document: DocumentRecord, candidate: IndexCandidate): void {
@@ -52,25 +91,15 @@ export class StringIndex implements QueryIndex {
 
   clearContents(): void {
     this.values.clear();
-    this.valuesById.clear();
+    this.keysById.clear();
   }
 
   findOwner(document: DocumentRecord, excludeId?: string): string | undefined {
-    const value = document[this.definition.field];
-
-    if (typeof value !== "string") {
-      return undefined;
-    }
-
-    const candidates = this.values.get(value);
-
-    if (!candidates) {
-      return undefined;
-    }
-
-    for (const id of candidates.keys()) {
-      if (id !== excludeId) {
-        return id;
+    for (const key of this.keysFor(document)) {
+      for (const id of this.values.get(key)?.keys() ?? []) {
+        if (id !== excludeId) {
+          return id;
+        }
       }
     }
 
@@ -110,6 +139,15 @@ export class StringIndex implements QueryIndex {
   }
 }
 
+/**
+ * The string values an `$eq`/`$in` predicate asks for, or `null` when the
+ * index cannot answer the predicate.
+ *
+ * Every operand must be a string. An operand of another type (a number, `null`,
+ * an array...) can match documents this index does not hold — a scalar of that
+ * type, or an array containing it — so answering "no candidates" would be
+ * wrong; `null` makes the planner fall back to a scan.
+ */
 function collectStringEqualityValues(predicate: FieldPredicate): string[] | null {
   if (predicate.operators.length === 0) {
     return null;
@@ -120,7 +158,7 @@ function collectStringEqualityValues(predicate: FieldPredicate): string[] | null
   for (const operator of predicate.operators) {
     if (operator.type === "eq") {
       if (typeof operator.value !== "string") {
-        return [];
+        return null;
       }
 
       values.push(operator.value);
@@ -128,8 +166,11 @@ function collectStringEqualityValues(predicate: FieldPredicate): string[] | null
     }
 
     if (operator.type === "in") {
-      const stringValues = operator.values.filter((value): value is string => typeof value === "string");
-      values.push(...stringValues);
+      if (!operator.values.every(isString)) {
+        return null;
+      }
+
+      values.push(...operator.values);
       continue;
     }
 

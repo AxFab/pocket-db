@@ -48,7 +48,7 @@ Only numeric comparisons are meaningful. Non-numeric fields are not indexed by
 
 ### `$in` / `$nin`
 
-`$in` matches documents where the field value equals any of the listed
+On array fields these use [array semantics](#array-fields). `$in` matches documents where the field value equals any of the listed
 values. `$nin` matches documents where the field value equals none of them
 (a missing field also satisfies `$nin`, since it can't equal any listed value).
 
@@ -183,6 +183,38 @@ the full query is still evaluated correctly against every document.
 
 Unsupported operators (e.g. `$where`, `$size`) throw at query
 compilation time.
+
+### Array fields
+
+When the stored field value is an **array**, `$eq`, `$in`, `$gt`, `$gte`, `$lt`
+and `$lte` match when **any element** of the array matches (MongoDB-style).
+`$eq` and `$in` also still match the whole array, and `$ne`/`$nin` are the exact
+negations of `$eq`/`$in`:
+
+```ts
+// { tags: ["red", "blue"], scores: [3, 8] }
+collection.find({ tags: "red" })                // matches: an element equals "red"
+collection.find({ tags: ["red", "blue"] })      // matches: the whole array
+collection.find({ tags: { $in: ["green", "blue"] } })  // matches
+collection.find({ scores: { $gt: 7 } })         // matches: 8 > 7
+collection.find({ tags: { $ne: "red" } })       // does NOT match: it contains "red"
+```
+
+- Each operator of one condition is evaluated independently, so
+  `{ scores: { $gt: 4, $lt: 6 } }` matches `[3, 8]` (3 is `< 6` and 8 is `> 4`,
+  though no single element is in `(4, 6)`).
+- Elements are matched one level deep; an array nested in an array is compared as
+  a whole value and never flattened.
+- `$exists`, `$type` and `$regex` keep their whole-value meaning (`{ tags: {
+  $type: "array" } }` still matches the array itself; `$regex` only tests string
+  values, not elements).
+- This applies to every array field, indexed or not, and is what lets a
+  [multikey index](indexes.md#multikey-indexes) answer these queries.
+
+**Behaviour change.** Before this was introduced, an array field only matched
+`$eq`/`$in` as a whole value, and `{ tags: { $ne: "x" } }` also matched documents
+whose `tags` array contains `"x"`. Update expressions are unaffected (`$pull`
+still tests individual elements with plain value semantics).
 
 ## Query Compilation
 

@@ -1,4 +1,4 @@
-import type { UpdateExpression } from "../search/index.js";
+import type { Query, UpdateExpression } from "../search/index.js";
 import type { SecondaryIndexDefinition, SecondaryIndexType } from "../indexes/index.js";
 import type { DocumentCacheStats } from "./document-cache.js";
 import { DurabilityMode } from "../types.js";
@@ -141,6 +141,11 @@ export interface IndexInfo {
   type: string;
   /** Whether the index rejects writes that would duplicate an existing value. */
   unique: boolean;
+  /**
+   * The filter the index was created with, when it is a partial index (only
+   * documents matching it are indexed). Absent for an ordinary index.
+   */
+  partialFilterExpression?: Query;
 }
 
 export interface Collection {
@@ -329,6 +334,34 @@ export interface CreateIndexOptions {
    * never conflicts.
    */
   unique?: boolean;
+  /**
+   * Makes this a **partial index**: only documents matching this filter are
+   * indexed. Useful to keep an index small (e.g. skip `{ status: "archived" }`)
+   * and, combined with `unique`, to scope a uniqueness constraint to a subset
+   * of documents (e.g. unique `email` among non-deleted users).
+   *
+   * Any query accepted by `find()` is allowed, with one restriction: it is
+   * persisted as JSON, so it cannot contain `RegExp` instances — use
+   * `{ $regex: "pattern", $options: "i" }`. Must not be empty.
+   *
+   * The planner only uses a partial index for a query that is guaranteed to
+   * match the filter: the query must itself contain every condition of the
+   * filter (same field, same operator, same operand, at the top level or inside
+   * a top-level `$and`). Other queries ignore the index and use another index or
+   * a full scan; results never depend on whether the index is used.
+   *
+   * Creating the same index again with a different filter throws.
+   *
+   * ```ts
+   * users.createIndex("email", {
+   *   type: "string",
+   *   unique: true,
+   *   partialFilterExpression: { deletedAt: { $exists: false } }
+   * });
+   * users.find({ email: "a@b.c", deletedAt: { $exists: false } }); // uses the index
+   * ```
+   */
+  partialFilterExpression?: Query;
 }
 
 export interface CreateIndexResult {
@@ -336,6 +369,8 @@ export interface CreateIndexResult {
   field: string;
   type: SecondaryIndexType;
   unique: boolean;
+  /** Echo of {@link CreateIndexOptions.partialFilterExpression}, when one was given. */
+  partialFilterExpression?: Query;
 }
 
 export interface DistinctOptions {

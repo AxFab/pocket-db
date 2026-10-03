@@ -11,13 +11,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Multikey indexes** — a `string`/`number` index on an array field now indexes
+  every distinct element of the index's type, so `find({ tags: "x" })` and
+  `find({ scores: { $gt: 90 } })` are answered by the index. Automatic: no option
+  and no change to the `idx1` record; existing indexes pick it up on the next
+  `open()`. `unique` applies per element. See
+  [ADR 0020](docs/adr/0020-multikey-and-partial-indexes.md).
+- **Partial indexes** — `createIndex(field, { type, partialFilterExpression })`
+  indexes only the documents matching a filter (any query, stored as JSON; no
+  `RegExp` instances). The planner only uses such an index for queries that
+  contain each top-level condition of the filter. With `unique`, only matching
+  documents are constrained (e.g. unique `email` among non-deleted users).
+  `getIndexes()` and the `createIndex()` result expose the filter. The filter is
+  stored as an optional trailing section of the `idx1` record; records for
+  non-partial indexes are unchanged, but a database containing a partial index is
+  not readable by earlier versions.
+- `benchmarks/index-features.ts` (`npm run bench:index --workspace benchmarks`)
+  and `benchmarks/lock.ts` (`bench:lock`).
+
 - **`Database.recovered`** — `true` when `open()` discovered and recovered from
   an incomplete or corrupt trailing record in the database file (see Fixed,
   below); `false` on an ordinary clean open. Lets callers log or surface that
   a previous run crashed mid-write.
 
+### Changed
+
+- **Array fields now match element-wise in queries** (MongoDB-style), for every
+  array field, indexed or not: `$eq`, `$in`, `$gt`, `$gte`, `$lt`, `$lte` match
+  when any element matches (`$eq`/`$in` still match the whole array), and
+  `$ne`/`$nin` are their negations. **Behaviour change:** `{ tags: { $ne: "x" } }`
+  no longer matches documents whose `tags` array contains `"x"`, and
+  `{ tags: "x" }` now matches `tags: ["x", "y"]`. `$exists`, `$type`, `$regex` and
+  update operators (`$pull`) are unchanged. See `docs/query.md#array-fields`.
+
 ### Fixed
 
+- **Creating an index could change `find()` results** — a `StringIndex` answered
+  an `$eq`/`$in` operand that is not a string (`{ role: 5 }`, `{ role: null }`)
+  with "no candidates", and a `NumberIndex` silently dropped non-number operands
+  of `$in` (`{ n: { $in: [2, "x"] } }`), although documents holding those values
+  exist (they just are not in the index). An index now only answers operands of
+  its own type and otherwise lets the planner fall back to a scan. A query with an
+  operand of another type against an index therefore scans instead of returning an
+  empty set instantly.
 - **A lock left by the same PID blocked `open()` after a container restart** — the
   lock file held only a PID, and a lock whose PID equalled the current process's own
   was always treated as live. A service in Docker that restarts gets the same PID

@@ -97,3 +97,59 @@ describe("create index operation payload", () => {
     assert.equal(decoded.unique, false);
   });
 });
+
+describe("create index operation payload — partial filter", () => {
+  const collectionId = Buffer.from([1, 2, 3, 4]);
+
+  it("round-trips a partial filter expression", () => {
+    const partialFilterExpression = { status: { $ne: "archived" }, "tags": { $in: ["é", "日本"] } };
+    const payload = encodeCreateIndexPayload({
+      collectionId,
+      field: "owner",
+      type: "number",
+      unique: true,
+      partialFilterExpression
+    });
+
+    assert.equal(payload.byteLength % 4, 0, "payload stays 4-byte aligned");
+    assert.deepEqual(decodeCreateIndexPayload(payload), {
+      collectionId,
+      field: "owner",
+      type: "number",
+      unique: true,
+      partialFilterExpression
+    });
+  });
+
+  it("writes ordinary indexes exactly as before (no filter section, no key)", () => {
+    const payload = encodeCreateIndexPayload({ collectionId, field: "email", type: "string", unique: false });
+
+    // collectionId(4) + type(1) + unique(1) + U29 length(1) + "email"(5) = 12, already aligned.
+    assert.equal(payload.byteLength, 12);
+    assert.equal("partialFilterExpression" in decodeCreateIndexPayload(payload), false);
+  });
+
+  it("decodes records written without a filter even when padding follows the field", () => {
+    const payload = encodeCreateIndexPayload({ collectionId, field: "abc", type: "string", unique: false });
+
+    // 4 + 1 + 1 + 1 + 3 = 10 bytes of content, padded to 12.
+    assert.equal(payload.byteLength, 12, "this field name leaves padding bytes");
+    assert.equal("partialFilterExpression" in decodeCreateIndexPayload(payload), false);
+  });
+
+  it("rejects a corrupt filter section", () => {
+    const payload = encodeCreateIndexPayload({
+      collectionId,
+      field: "owner",
+      type: "string",
+      unique: false,
+      partialFilterExpression: { a: 1 }
+    });
+    const corrupt = Buffer.from(payload);
+    // The JSON object starts right after marker(1) + U29 length(1); break its opening brace.
+    const braceAt = corrupt.indexOf(0x7b);
+    corrupt[braceAt] = 0x5b;
+
+    assert.throws(() => decodeCreateIndexPayload(corrupt), /unrecognized payload layout/);
+  });
+});

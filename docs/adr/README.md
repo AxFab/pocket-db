@@ -24,6 +24,7 @@ made, and what they trade off against.
 | [0017](0017-streaming-replay-buffer.md) | Replay Reads the Log Through a Bounded Sliding Window, Not One Whole-File Buffer | Accepted |
 | [0018](0018-lazy-bulk-read-by-limit.md) | The Bulk-Range Read Is Deferred Until `limit` Is Known, With a Bounded Per-Record Fallback | Accepted |
 | [0019](0019-torn-tail-recovery-on-open.md) | Torn-Tail Recovery on Open, Scoped Strictly to the Trailing Record | Accepted |
+| [0020](0020-multikey-and-partial-indexes.md) | Multikey Indexing Is Automatic and Backed by Array Query Semantics; Partial Indexes Persist a JSON Filter and Are Planned by Structural Implication | Accepted |
 
 See also the spec-level docs these ADRs reference: [storage.md](../storage.md),
 [file-format.md](../file-format.md), [indexes.md](../indexes.md),

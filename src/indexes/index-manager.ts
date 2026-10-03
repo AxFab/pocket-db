@@ -1,25 +1,41 @@
-import type { CompiledQuery, DocumentRecord, FieldPredicate } from "../search/index.js";
+import type { CompiledQuery, DocumentRecord, FieldPredicate, Query } from "../search/index.js";
 import { NumberIndex } from "./number-index.js";
+import { isFilterImpliedBy, partialFiltersEqual } from "./partial-filter.js";
 import { StringIndex } from "./string-index.js";
 import type {
   IndexCandidate,
   IndexDefinition,
-  IndexType,
   PrimaryIndex,
   QueryIndex,
   QueryPlan,
+  SecondaryIndex,
   SecondaryIndexDefinition,
   SecondaryIndexType
 } from "./types.js";
 
 export class IndexManager {
-  private readonly indexesByField = new Map<string, QueryIndex>();
+  private readonly indexesByField = new Map<string, SecondaryIndex>();
 
   get definitions(): SecondaryIndexDefinition[] {
-    return Array.from(this.indexesByField.values()).map((index) => index.definition as SecondaryIndexDefinition);
+    return Array.from(this.indexesByField.values()).map((index) => index.definition);
   }
 
-  createIndex(field: string, type: SecondaryIndexType, unique = false): SecondaryIndexDefinition {
+  /**
+   * Registers a secondary index on `field`, or returns the existing one when it
+   * was created with the same type, `unique` flag and partial filter.
+   *
+   * @param partialFilterExpression When given, only documents matching it are
+   *   indexed (and, for a `unique` index, constrained). Validated and compiled
+   *   by the index; see `compilePartialFilter`.
+   * @throws if an index already exists on `field` with a different type,
+   *   `unique` flag or partial filter.
+   */
+  createIndex(
+    field: string,
+    type: SecondaryIndexType,
+    unique = false,
+    partialFilterExpression?: Query
+  ): SecondaryIndexDefinition {
     if (type !== "string" && type !== "number") {
       throw new Error(`Unsupported index type: ${type}.`);
     }
@@ -37,13 +53,36 @@ export class IndexManager {
         );
       }
 
-      return existing.definition as SecondaryIndexDefinition;
+      // Compare against the new index's own (JSON-normalised) expression, not
+      // the raw argument, so equivalent spellings are not reported as a conflict.
+      const requested = this.buildIndex(field, type, unique, partialFilterExpression);
+
+      if (!partialFiltersEqual(existing.definition.partialFilterExpression, requested.definition.partialFilterExpression)) {
+        throw new Error(
+          existing.definition.partialFilterExpression === undefined
+            ? `Index already exists on "${field}" without a partialFilterExpression.`
+            : `Index already exists on "${field}" with a different partialFilterExpression.`
+        );
+      }
+
+      return existing.definition;
     }
 
-    const index = type === "string" ? new StringIndex(field, unique) : new NumberIndex(field, unique);
+    const index = this.buildIndex(field, type, unique, partialFilterExpression);
     this.indexesByField.set(field, index);
 
-    return index.definition as SecondaryIndexDefinition;
+    return index.definition;
+  }
+
+  private buildIndex(
+    field: string,
+    type: SecondaryIndexType,
+    unique: boolean,
+    partialFilterExpression?: Query
+  ): SecondaryIndex {
+    return type === "string"
+      ? new StringIndex(field, unique, partialFilterExpression)
+      : new NumberIndex(field, unique, partialFilterExpression);
   }
 
   /**
@@ -56,6 +95,10 @@ export class IndexManager {
    *                  (replace/update) rather than a brand-new insert. Lets a
    *                  document keep its own existing value without tripping the
    *                  constraint against itself.
+   *
+   * On a multikey index every element of an array field is a separate value,
+   * and on a partial index only documents matching the filter are constrained
+   * (both handled by the index's `findOwner`).
    */
   assertUnique(document: DocumentRecord, excludeId?: string): void {
     for (const index of this.indexesByField.values()) {
@@ -95,9 +138,11 @@ export class IndexManager {
       const seenInBatch = new Map<string | number, string>();
 
       for (const entry of entries) {
-        const value = normalizeIndexValue(index.definition.type, entry.document[index.definition.field]);
+        // Keys this document would be indexed under: none when it is skipped
+        // (wrong type, or excluded by a partial filter), several for an array.
+        const keys = index.keysFor(entry.document);
 
-        if (value === undefined) {
+        if (keys.length === 0) {
           continue;
         }
 
@@ -105,21 +150,23 @@ export class IndexManager {
 
         if (existingOwner !== undefined) {
           throw new Error(
-            `Cannot write document "${entry.id}": value ${JSON.stringify(value)} for unique index ` +
-            `"${index.definition.field}" is already used by document "${existingOwner}".`
+            `Cannot write document "${entry.id}": value ${JSON.stringify(entry.document[index.definition.field])} ` +
+            `for unique index "${index.definition.field}" is already used by document "${existingOwner}".`
           );
         }
 
-        const batchOwner = seenInBatch.get(value);
+        for (const key of keys) {
+          const batchOwner = seenInBatch.get(key);
 
-        if (batchOwner !== undefined && batchOwner !== entry.id) {
-          throw new Error(
-            `Cannot write documents "${batchOwner}" and "${entry.id}": both use value ${JSON.stringify(value)} ` +
-            `for unique index "${index.definition.field}".`
-          );
+          if (batchOwner !== undefined && batchOwner !== entry.id) {
+            throw new Error(
+              `Cannot write documents "${batchOwner}" and "${entry.id}": both use value ${JSON.stringify(key)} ` +
+              `for unique index "${index.definition.field}".`
+            );
+          }
+
+          seenInBatch.set(key, entry.id);
         }
-
-        seenInBatch.set(value, entry.id);
       }
     }
   }
@@ -179,7 +226,7 @@ export class IndexManager {
     let selectedIndex: IndexDefinition | undefined;
 
     for (const predicate of fieldPredicates(query)) {
-      for (const index of this.indexesForPredicate(predicate, primaryIndex)) {
+      for (const index of this.indexesForPredicate(predicate, primaryIndex, query)) {
         const candidates = index.scan(predicate);
 
         if (!candidates) {
@@ -200,7 +247,7 @@ export class IndexManager {
     };
   }
 
-  private indexesForPredicate(predicate: FieldPredicate, primaryIndex: PrimaryIndex): QueryIndex[] {
+  private indexesForPredicate(predicate: FieldPredicate, primaryIndex: PrimaryIndex, query: CompiledQuery): QueryIndex[] {
     const indexes: QueryIndex[] = [];
 
     if (predicate.field === primaryIndex.definition.field) {
@@ -209,7 +256,10 @@ export class IndexManager {
 
     const secondaryIndex = this.indexesByField.get(predicate.field);
 
-    if (secondaryIndex) {
+    // A partial index only holds the documents matching its filter, so it can
+    // only narrow a query that is guaranteed to match that filter too —
+    // otherwise a matching document could be missing from the candidates.
+    if (secondaryIndex && (secondaryIndex.partialFilter === null || isFilterImpliedBy(secondaryIndex.partialFilter, query))) {
       indexes.push(secondaryIndex);
     }
 
@@ -230,24 +280,4 @@ function fieldPredicates(query: CompiledQuery): FieldPredicate[] {
   }
 
   return [];
-}
-
-/**
- * Mirrors the type guard each index's own `add()` uses to decide whether a
- * field value participates in that index (`StringIndex` only indexes
- * strings, `NumberIndex` only finite numbers). Returns `undefined` for values
- * that the index would silently skip — such values never conflict under a
- * `unique` constraint.
- */
-function normalizeIndexValue(type: IndexType, value: unknown): string | number | undefined {
-  if (type === "string") {
-    return typeof value === "string" ? value : undefined;
-  }
-
-  if (type === "number") {
-    return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-  }
-
-  // "$id" (the primary index) is never present in indexesByField; unreachable in practice.
-  return undefined;
 }
