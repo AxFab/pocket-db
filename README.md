@@ -244,6 +244,10 @@ users.find({
 // Negation
 users.find({ status: { $not: { $eq: "banned" } } });
 
+// Array fields: matches when any element matches (see docs/query.md#array-fields)
+posts.find({ tags: "typescript" });
+posts.find({ scores: { $gt: 90 } });
+
 // OR
 users.find({ $or: [{ role: "admin" }, { role: "editor" }] });
 
@@ -440,8 +444,8 @@ import type {
   UpdateResult, ReplaceOneResult,
   DeleteOneResult, DeleteManyResult,
   CreateIndexResult, DropIndexResult, DropResult,
-  IndexInfo, OpenOptions, SortDirection,
-  DocumentCacheStats
+  CreateIndexOptions, IndexInfo, OpenOptions, SortDirection,
+  Query, DocumentCacheStats
 } from "@axfab/pocket-db";
 ```
 
@@ -454,7 +458,7 @@ The `docs/` folder contains in-depth documentation available as a wiki:
 - [File format](docs/file-format.md) — binary layout, record structure, U29 encoding
 - [Storage semantics](docs/storage.md) — replay rules, write path, crash recovery
 - [Query & update model](docs/query.md) — operators, compilation, cursor semantics
-- [Indexes](docs/indexes.md) — primary index, StringIndex, NumberIndex, query planner
+- [Indexes](docs/indexes.md) — primary index, StringIndex, NumberIndex, multikey (array) indexing, partial indexes, unique constraints, query planner
 - [Hot-document cache](docs/cache.md) — LRU cache internals, offset versioning, eviction, benchmarks
 - [Compaction](docs/compact.md) — algorithm, invariants, secondary index refresh
 

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-10-03
+
+Upgrading from 0.1.x: existing database files open unchanged, and no migration or
+`compact()` is needed. Two things to know before upgrading:
+
+- **Query results can change for array fields** (`$ne`/`$nin` and element matching,
+  see *Changed* below).
+- **A database that uses a partial index cannot be opened by earlier versions** (they
+  reject the index record). Databases that never use partial indexes stay readable by
+  0.1.x, and the new `.lock` file format (`pid:hostname`) is understood by 0.1.x too.
+
 ### Added
 
 - **Multikey indexes** — a `string`/`number` index on an array field now indexes
@@ -16,23 +27,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `find({ scores: { $gt: 90 } })` are answered by the index. Automatic: no option
   and no change to the `idx1` record; existing indexes pick it up on the next
   `open()`. `unique` applies per element. See
-  [ADR 0020](docs/adr/0020-multikey-and-partial-indexes.md).
+  [ADR 0020](docs/adr/0020-multikey-and-partial-indexes.md) and
+  [docs/indexes.md](docs/indexes.md#multikey-indexes).
 - **Partial indexes** — `createIndex(field, { type, partialFilterExpression })`
   indexes only the documents matching a filter (any query, stored as JSON; no
-  `RegExp` instances). The planner only uses such an index for queries that
-  contain each top-level condition of the filter. With `unique`, only matching
-  documents are constrained (e.g. unique `email` among non-deleted users).
-  `getIndexes()` and the `createIndex()` result expose the filter. The filter is
-  stored as an optional trailing section of the `idx1` record; records for
-  non-partial indexes are unchanged, but a database containing a partial index is
-  not readable by earlier versions.
-- `benchmarks/index-features.ts` (`npm run bench:index --workspace benchmarks`)
-  and `benchmarks/lock.ts` (`bench:lock`).
-
+  `RegExp` instances — use `$regex` with `$options`). The planner only uses such an
+  index for queries that contain each top-level condition of the filter. With
+  `unique`, only matching documents are constrained (e.g. unique `email` among
+  non-deleted users). `getIndexes()` and the `createIndex()` result expose the
+  filter. The filter is stored as an optional trailing section of the `idx1` record;
+  records for non-partial indexes are unchanged. See
+  [docs/indexes.md](docs/indexes.md#partial-indexes).
 - **`Database.recovered`** — `true` when `open()` discovered and recovered from
   an incomplete or corrupt trailing record in the database file (see Fixed,
   below); `false` on an ordinary clean open. Lets callers log or surface that
   a previous run crashed mid-write.
+- **`Query` type** exported from the package root (it appears in the signature of
+  `partialFilterExpression`).
+- `benchmarks/index-features.ts` (`npm run bench:index --workspace benchmarks`) and
+  `benchmarks/lock.ts` (`bench:lock`).
 
 ### Changed
 
@@ -42,7 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `$ne`/`$nin` are their negations. **Behaviour change:** `{ tags: { $ne: "x" } }`
   no longer matches documents whose `tags` array contains `"x"`, and
   `{ tags: "x" }` now matches `tags: ["x", "y"]`. `$exists`, `$type`, `$regex` and
-  update operators (`$pull`) are unchanged. See `docs/query.md#array-fields`.
+  update operators (`$pull`) are unchanged. See
+  [docs/query.md](docs/query.md#array-fields).
+- **The `.lock` file now contains `pid:hostname`** instead of just the PID (see the
+  lock entries under Fixed). Lock files written by earlier versions are still
+  understood.
 
 ### Fixed
 

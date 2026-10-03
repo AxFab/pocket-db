@@ -1,6 +1,6 @@
 {
   "name": "@axfab/pocket-db",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "description": "Embedded, single-file NoSQL database for Node.js: append-only crash-safe writes (never a full-file rewrite), disk-backed with only indexes held in memory, zero native dependencies, MongoDB-style API.",
   "type": "module",
   "main": "./dist/cjs/index.js",

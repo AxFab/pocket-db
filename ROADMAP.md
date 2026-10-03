@@ -29,6 +29,8 @@
 - durability mode strict/relaxed ; OK
 - automatic compaction ;
 - uniq index ; OK
+- multikey (array) index ; OK
+- partial index ; OK
 - query planner improvment ;
 - persisted index ;
 - reading snapshots ;
