@@ -116,6 +116,14 @@ export class LowDbAdapter implements Adapter {
     return this.db!.data.docs.slice().sort((a, b) => b.score - a.score);
   }
 
+  // No index — filter, sort and slice the whole array.
+  pageAfterId(afterId: string | null, limit: number): StoredDocument[] {
+    return this.db!.data.docs
+      .filter((doc) => afterId === null || doc._id > afterId)
+      .sort((a, b) => (a._id < b._id ? -1 : a._id > b._id ? 1 : 0))
+      .slice(0, limit);
+  }
+
   // No index, no native DISTINCT — full linear scan and dedupe.
   distinctRole(): string[] {
     return Array.from(new Set(this.db!.data.docs.map((doc) => doc.role)));

@@ -11,9 +11,23 @@ document id hex string. It answers two kinds of query:
 
 - **Equality** (`_id = value`): direct map lookup, O(1).
 - **Inclusion** (`_id $in [v1, v2, …]`): one lookup per value, O(k).
+- **Range** (`$gt`, `$gte`, `$lt`, `$lte`, combinable): binary search in a
+  sorted view of the candidates, O(log n), returned as a `CandidateRange` (no
+  copy). Only when every operand is a lowercase hex string (the evaluator
+  compares strings with `localeCompare`, the view with code-unit order; they
+  agree on such strings). Other operands fall back to a scan.
 
-Any other predicate on `_id` (range, existence, etc.) causes the primary index
+Any other predicate on `_id` (`$ne`, `$exists`, etc.) causes the primary index
 to return `null`, signalling the planner to fall back to a full collection scan.
+
+The sorted view is built on first use (one O(n log n) sort; never at open,
+never for a collection that is not queried by `_id` range), then maintained on
+every write: `push` for a greater id, binary search + `splice` otherwise and
+for deletes, in-place replacement for updates. It is copy-on-write: a range
+handed to a cursor marks it shared and the next write clones it, so a cursor
+never sees later writes. It also serves `sort({ _id })` (see
+[query.md](query.md#result-order)). See
+[ADR 0022](adr/0022-id-ordered-view-and-id-pagination.md).
 
 `snapshot()` returns all `{ id, offset }` pairs in insertion order and is used
 for full collection scans. The snapshot is taken at `find()` time; subsequent

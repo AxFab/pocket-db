@@ -5,6 +5,8 @@ import { decodePutDocumentPayload } from "../storage/document-operation.js";
 import type { DocumentEncoder } from "../storage/encoding/document-encoder.js";
 import type { FileStorage } from "../storage/file-storage.js";
 import type { WindowedRecordReader } from "../storage/windowed-reader.js";
+import { isIdOrdered, type CandidateList } from "../indexes/candidate-list.js";
+import { compareById } from "../indexes/primary-index.js";
 import type { DocumentCache } from "./document-cache.js";
 import type { Cursor } from "./types.js";
 
@@ -21,9 +23,17 @@ export interface QueryCandidate {
  * document. `Array.prototype.sort` (TimSort in V8) is close to linear on such
  * mostly-sorted input. Ties keep their relative order (stable sort).
  */
-export function sortCandidatesByOffset(candidates: readonly QueryCandidate[]): QueryCandidate[] {
+export function sortCandidatesByOffset(candidates: CandidateList): QueryCandidate[] {
   return candidates.slice().sort((a, b) => a.offset - b.offset);
 }
+
+/**
+ * Largest batch the `_id`-ordered path (`sort({ _id })`) decodes at once.
+ * Bounds the decoded documents held by a cursor that streams a large
+ * collection in `_id` order; 4,096 consecutive ids are mostly neighbours in
+ * the file, so windows still coalesce well.
+ */
+export const MAX_ID_ORDER_BATCH = 4096;
 
 /**
  * Size of the first batch of candidates the unsorted path sorts by offset when
@@ -56,6 +66,10 @@ export const INITIAL_SORT_BATCH = 64;
  * `count()` and the sorted path read every candidate in one offset-sorted
  * pass of their own, independent of how far `next()` has gone. The order of
  * unsorted results is unspecified.
+ *
+ * A sort whose first field is `_id` takes a streaming path instead of the
+ * eager sort (see `nextIdOrdered` and
+ * [ADR 0022](../../docs/adr/0022-id-ordered-view-and-id-pagination.md)).
  */
 export class PocketCursor implements Cursor {
   private skippedMatches = 0;
@@ -81,12 +95,22 @@ export class PocketCursor implements Cursor {
   private nextBatchSize = INITIAL_SORT_BATCH;
   private reader: WindowedRecordReader | null = null;
 
+  // `_id`-ordered path state (sort whose first field is `_id`). `idOrder` is
+  // the candidate list in ascending `_id` order; `idConsumed` counts the
+  // candidates taken from the front (ascending) or the back (descending);
+  // `idBatch` holds the decoded documents of the current batch, in `_id` order.
+  private idOrder: CandidateList | null = null;
+  private idConsumed = 0;
+  private idBatch: Record<string, unknown>[] = [];
+  private idBatchIndex = 0;
+
   /**
    * @param storage     File storage the candidates are read from (through a
    *                    windowed reader, see `appendSortedBatch`).
    * @param query       Compiled residual query evaluated against every candidate.
-   * @param candidates  Snapshot of { id, offset } pairs captured at find() time.
-   *                    Not mutated: the cursor sorts copies.
+   * @param candidates  Snapshot of { id, offset } pairs captured at find() time
+   *                    (an array, or a stable `CandidateRange` over the primary
+   *                    index's sorted view). Not mutated: the cursor sorts copies.
    * @param encoder     Document encoder used to deserialize payload bytes.
    * @param cache       Optional hot-document cache. When `null` (the default,
    *                    i.e. caching disabled on the collection) the read path
@@ -95,14 +119,14 @@ export class PocketCursor implements Cursor {
   constructor(
     private readonly storage: FileStorage,
     private readonly query: CompiledQuery,
-    private readonly candidates: QueryCandidate[],
+    private readonly candidates: CandidateList,
     private readonly encoder: DocumentEncoder,
     private readonly cache: DocumentCache | null = null
   ) {}
 
   next(): Record<string, unknown> | null {
     if (this.sortFields !== null) {
-      return this.nextSorted();
+      return this.sortFields[0].field === "_id" ? this.nextIdOrdered() : this.nextSorted();
     }
 
     if (!this.started) {
@@ -271,6 +295,104 @@ export class PocketCursor implements Cursor {
     if (this.reader === null) {
       this.reader = this.storage.createRecordReader(this.orderedOffsets);
     }
+  }
+
+  /**
+   * `_id`-ordered path for next(), used when the first sort field is `_id`
+   * (later sort fields cannot change the order: `_id` is unique).
+   *
+   * No document is read to order the candidates: their `_id` is in the
+   * candidate itself. A `CandidateRange` from the primary index is already in
+   * `_id` order; any other list is copied and sorted by id. Documents are then
+   * read in batches (64, doubling up to {@link MAX_ID_ORDER_BATCH}): each batch
+   * is read in file order through the windowed reader and returned in `_id`
+   * order, with the residual query, `skip` and `limit` applied. For a
+   * match-all query a batch never exceeds what the limit still needs, and
+   * `skip` drops candidates without reading them.
+   */
+  private nextIdOrdered(): Record<string, unknown> | null {
+    if (this.idOrder === null) {
+      this.idOrder = isIdOrdered(this.candidates)
+        ? this.candidates
+        : this.candidates.slice().sort(compareById);
+
+      if (this.skipCount > 0 && isMatchAll(this.query)) {
+        this.idConsumed = Math.min(this.skipCount, this.idOrder.length);
+        this.skippedMatches = this.skipCount;
+      }
+    }
+
+    while (this.limitCount === null || this.returnedCount < this.limitCount) {
+      if (this.idBatchIndex >= this.idBatch.length && !this.loadIdBatch()) {
+        return null;
+      }
+
+      const document = this.idBatch[this.idBatchIndex];
+      this.idBatchIndex += 1;
+
+      if (!evaluateCompiledQuery(this.query, document as DocumentRecord)) {
+        continue;
+      }
+
+      if (this.skippedMatches < this.skipCount) {
+        this.skippedMatches += 1;
+        continue;
+      }
+
+      this.returnedCount += 1;
+      return document;
+    }
+
+    return null;
+  }
+
+  /**
+   * Reads the next batch of the `_id`-ordered path into `idBatch`. Returns
+   * `false` when every candidate has been consumed.
+   */
+  private loadIdBatch(): boolean {
+    const order = this.idOrder!;
+    const remaining = order.length - this.idConsumed;
+
+    if (remaining <= 0) {
+      return false;
+    }
+
+    let size = Math.min(this.nextBatchSize, MAX_ID_ORDER_BATCH, remaining);
+    this.nextBatchSize *= 2;
+
+    if (this.limitCount !== null && isMatchAll(this.query)) {
+      size = Math.min(size, Math.max(1, this.limitCount - this.returnedCount));
+    }
+
+    const descending = this.sortFields![0].direction === -1;
+    const batch = descending
+      ? order.slice(order.length - this.idConsumed - size, order.length - this.idConsumed).reverse()
+      : order.slice(this.idConsumed, this.idConsumed + size);
+    this.idConsumed += size;
+
+    // Read in file order: positions of the batch sorted by offset, appended
+    // to the reader's offsets as a new ascending run.
+    const byOffset = batch.map((_, position) => position).sort((a, b) => batch[a].offset - batch[b].offset);
+    const firstReaderIndex = this.orderedOffsets.length;
+
+    for (const position of byOffset) {
+      this.orderedOffsets.push(batch[position].offset);
+    }
+
+    if (this.reader === null) {
+      this.reader = this.storage.createRecordReader(this.orderedOffsets);
+    }
+
+    const documents = new Array<Record<string, unknown>>(batch.length);
+
+    byOffset.forEach((position, step) => {
+      documents[position] = this.readCandidateDocument(batch[position], this.reader!, firstReaderIndex + step);
+    });
+
+    this.idBatch = documents;
+    this.idBatchIndex = 0;
+    return true;
   }
 
   /**

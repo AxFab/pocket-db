@@ -1,4 +1,7 @@
 import type { CompiledQuery, DocumentRecord, FieldPredicate, Query } from "../search/index.js";
+import type { CandidateList } from "./candidate-list.js";
+
+export type { CandidateList } from "./candidate-list.js";
 
 export type IndexType = "$id" | "string" | "number";
 export type SecondaryIndexType = Exclude<IndexType, "$id">;
@@ -38,7 +41,11 @@ export interface QueryIndex {
 
   update(document: DocumentRecord, candidate: IndexCandidate): void;
 
-  scan(predicate: FieldPredicate): IndexCandidate[] | null;
+  /**
+   * Candidates that may match `predicate` (a superset), or `null` when this
+   * index cannot answer it (the planner then ignores it).
+   */
+  scan(predicate: FieldPredicate): CandidateList | null;
 
   clearContents(): void;
 
@@ -100,7 +107,7 @@ export interface PrimaryIndex extends QueryIndex {
 }
 
 export interface QueryPlan {
-  candidates: IndexCandidate[];
+  candidates: CandidateList;
   residualQuery: CompiledQuery;
   usedIndex?: IndexDefinition;
 }

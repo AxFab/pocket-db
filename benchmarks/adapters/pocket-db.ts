@@ -108,6 +108,12 @@ export class PocketDbAdapter implements Adapter {
     return this.col!.find({}).sort({ score: -1 }).toArray() as unknown as StoredDocument[];
   }
 
+  // Served by the primary index's sorted view: O(log n + limit) (ADR 0022).
+  pageAfterId(afterId: string | null, limit: number): StoredDocument[] {
+    const query = afterId === null ? {} : { _id: { $gt: afterId } };
+    return this.col!.find(query).sort({ _id: 1 }).limit(limit).toArray() as unknown as StoredDocument[];
+  }
+
   distinctRole(): string[] {
     return this.col!.distinct("role") as string[];
   }

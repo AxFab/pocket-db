@@ -366,7 +366,25 @@ const page = users
   .toArray();
 ```
 
-Sort accepts `1` (ascending) and `-1` (descending). Missing values sort **first** in ascending order and **last** in descending order. Sorting is always eager — narrow the candidate set with an indexed query before sorting over large collections.
+Sort accepts `1` (ascending) and `-1` (descending). Missing values sort **first** in ascending order and **last** in descending order. Sorting is eager — every matching document is read before the first result — except when the first sort field is `_id`. Narrow the candidate set with an indexed query before sorting other fields over large collections.
+
+To walk a large collection page by page, prefer keyset pagination on `_id` over `skip()`: each page costs O(log n + page size), and pages stay exact when documents are written between them (no document skipped or returned twice).
+
+```ts
+let last: string | undefined;
+for (;;) {
+  const page = users
+    .find(last ? { _id: { $gt: last } } : {})
+    .sort({ _id: 1 })
+    .limit(250)
+    .toArray();
+  if (page.length === 0) break;
+  // … process the page
+  last = page[page.length - 1]._id as string;
+}
+```
+
+`$gt`/`$gte`/`$lt`/`$lte` on `_id` and `sort({ _id: 1 | -1 })` are served by the primary index (`find().sort({ _id: -1 }).limit(10)` returns the 10 most recent documents without reading the others). See [ADR 0022](docs/adr/0022-id-ordered-view-and-id-pagination.md).
 
 ---
 

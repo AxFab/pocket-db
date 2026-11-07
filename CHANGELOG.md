@@ -15,6 +15,15 @@ order** (see *Changed*).
 
 ### Added
 
+- **`_id` range queries and keyset pagination.** `$gt`/`$gte`/`$lt`/`$lte` on `_id` are
+  answered by the primary index (a sorted view built on first use, copy-on-write so open
+  cursors keep their snapshot), and `sort({ _id: 1 | -1 })` no longer reads every document
+  before the first result. The MongoDB idiom
+  `find({ _id: { $gt: last } }).sort({ _id: 1 }).limit(n)` costs O(log n + n) per page and
+  stays exact when documents are written between pages; `find().sort({ _id: -1 }).limit(10)`
+  returns the latest documents without reading the others. On a 593K-document collection:
+  40 pages of 250 in 57ms (146ms with `skip`), the 10 latest documents in 0.2ms. See
+  [ADR 0022](docs/adr/0022-id-ordered-view-and-id-pagination.md).
 - **`maxReadBytes` open option** (default 8MiB): upper bound of every read from the
   database file — replay at `open()`, query scans, index builds. Peak read memory is
   about this value plus the largest document, whatever the size of the database. See

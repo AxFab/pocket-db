@@ -160,6 +160,12 @@ export class LokiJsAdapter implements Adapter {
     ).map(stripMeta);
   }
 
+  // Unique index on `_id` is a hash, not ordered: filter, sort, then slice.
+  pageAfterId(afterId: string | null, limit: number): StoredDocument[] {
+    const chain = afterId === null ? this.col!.chain() : this.col!.chain().find({ _id: { $gt: afterId } });
+    return (chain.simplesort("_id").limit(limit).data() as LokiDoc[]).map(stripMeta);
+  }
+
   // No native DISTINCT — scan the binary-indexed `role` field and dedupe.
   distinctRole(): string[] {
     return Array.from(new Set((this.col!.find() as LokiDoc[]).map((doc) => doc.role)));

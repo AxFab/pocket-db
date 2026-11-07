@@ -77,6 +77,15 @@ export interface Adapter {
   sortByScore(): StoredDocument[];
 
   /**
+   * Return the page of `limit` documents whose `_id` follows `afterId` in
+   * ascending `_id` order (the first page when `afterId` is `null`). Measures
+   * keyset pagination: pocket-db's `find({ _id: { $gt } }).sort({ _id: 1 }).limit()`
+   * (ADR 0022), SQL `WHERE id > ? ORDER BY id LIMIT ?` on the primary key, or
+   * filter + sort + slice for adapters without an ordered index on `_id`.
+   */
+  pageAfterId(afterId: string | null, limit: number): StoredDocument[];
+
+  /**
    * Return the distinct values held by the `role` field (3 possible values:
    * "admin", "editor", "reader"). Measures distinct-value extraction:
    * pocket-db's `distinct()`, SQL `SELECT DISTINCT`, or an equivalent

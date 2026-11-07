@@ -26,6 +26,8 @@ made, and what they trade off against.
 | [0019](0019-torn-tail-recovery-on-open.md) | Torn-Tail Recovery on Open, Scoped Strictly to the Trailing Record | Accepted |
 | [0020](0020-multikey-and-partial-indexes.md) | Multikey Indexing Is Automatic and Backed by Array Query Semantics; Partial Indexes Persist a JSON Filter and Are Planned by Structural Implication | Accepted |
 | [0021](0021-bounded-windowed-reads.md) | Every Multi-Record Read Goes Through Bounded, Growing Windows in File Order; Index Backfill Is Deferred to One Pass at the End of Replay | Accepted |
+| [0022](0022-id-ordered-view-and-id-pagination.md) | `_id` Ranges and `sort({ _id })` Are Served by a Lazily Built, Copy-on-Write Sorted View of the Primary Index | Accepted |
+| [0023](0023-index-provided-sort-order.md) | Serve `sort()` on a Number-Indexed Field from the Index Order | Proposed |
 
 See also the spec-level docs these ADRs reference: [storage.md](../storage.md),
 [file-format.md](../file-format.md), [indexes.md](../indexes.md),

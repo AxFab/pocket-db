@@ -272,8 +272,25 @@ Pagination with `skip()`/`limit()` across separate cursors, without `sort()`:
 - **Filtered query**: pages are consistent as long as nothing is written
   between them; an update can move a document to another page.
 
-Use `sort({ _id: 1 })` (or any sort on a unique field) when pages must stay
-exact under concurrent writes.
+For exact pages under concurrent writes, and O(log n + page) per page, use
+keyset pagination on `_id`:
+
+```ts
+col.find(last ? { _id: { $gt: last } } : {}).sort({ _id: 1 }).limit(250)
+```
+
+### Sorting
+
+`sort()` is eager: every matching candidate is read and decoded, sorted in
+memory with `compareValues`, then `skip`/`limit` apply. Exception: when the
+first sort field is `_id` (later fields cannot change the order, `_id` being
+unique), candidates are ordered by their id without any read (an `_id` range
+from the primary index is already ordered; other candidate lists are sorted by
+id), then read in batches (64, doubling up to 4,096) in file order and returned
+in `_id` order. With `limit(n)`, about `n` documents are read. See
+[ADR 0022](adr/0022-id-ordered-view-and-id-pagination.md); serving sorts on
+number-indexed fields from the index is proposed in
+[ADR 0023](adr/0023-index-provided-sort-order.md).
 
 ### Reads
 

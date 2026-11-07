@@ -107,6 +107,14 @@ export class JsonFileAdapter implements Adapter {
     return Array.from(this.data.values()).sort((a, b) => b.score - a.score);
   }
 
+  // No ordered index — filter, sort and slice every value.
+  pageAfterId(afterId: string | null, limit: number): StoredDocument[] {
+    return Array.from(this.data.values())
+      .filter((doc) => afterId === null || doc._id > afterId)
+      .sort((a, b) => (a._id < b._id ? -1 : a._id > b._id ? 1 : 0))
+      .slice(0, limit);
+  }
+
   // No index, no native DISTINCT — full in-memory scan and dedupe.
   distinctRole(): string[] {
     return Array.from(new Set(Array.from(this.data.values()).map((doc) => doc.role)));

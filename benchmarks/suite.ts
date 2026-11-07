@@ -124,6 +124,17 @@ export const CASES: BenchCase[] = [
   },
 
   {
+    // Keyset pagination: the page of 50 documents after a given _id, in _id
+    // order. pocket-db serves it from the primary index's sorted view (ADR 0022).
+    name: "pageById (50)",
+    warmup: 50,
+    iterations: 500,
+    run(adapter, iteration, context) {
+      adapter.pageAfterId(iteration % 10 === 0 ? null : pickId(context as string[], iteration), 50);
+    }
+  },
+
+  {
     name: "updateOne",
     warmup: 100,
     iterations: 500,

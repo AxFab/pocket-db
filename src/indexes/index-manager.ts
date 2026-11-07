@@ -3,6 +3,7 @@ import { NumberIndex } from "./number-index.js";
 import { isFilterImpliedBy, partialFiltersEqual } from "./partial-filter.js";
 import { StringIndex } from "./string-index.js";
 import type {
+  CandidateList,
   IndexCandidate,
   IndexDefinition,
   PrimaryIndex,
@@ -230,7 +231,7 @@ export class IndexManager {
   }
 
   plan(query: CompiledQuery, primaryIndex: PrimaryIndex): QueryPlan {
-    let selectedCandidates: IndexCandidate[] | null = null;
+    let selectedCandidates: CandidateList | null = null;
     let selectedIndex: IndexDefinition | undefined;
 
     for (const predicate of fieldPredicates(query)) {

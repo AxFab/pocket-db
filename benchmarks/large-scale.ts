@@ -391,6 +391,43 @@ function benchmarkDataset(path: string, options: { measureIndexRebuild: boolean 
 
   section("Full scan toArray() — time and RSS", scanLines);
 
+  // --- pagination: skip/limit vs _id keyset ---------------------------------
+  // Same pages two ways on the largest collection: `find().skip(k).limit(n)`
+  // (O(1) skip, but every find() copies the whole candidate snapshot) and the
+  // MongoDB keyset idiom `find({ _id: { $gt: last } }).sort({ _id: 1 }).limit(n)`
+  // served by the primary index's sorted view (ADR 0022). Also one "deep" page
+  // at 90% of the collection, where skip/limit and keyset differ the most.
+  const PAGE_SIZE = 250;
+  const PAGES = 40;
+  const paged = largest;
+  const paginationLines: string[] = [];
+
+  if (paged.count > PAGE_SIZE * PAGES) {
+    const skipWalk = timeMs(() => {
+      for (let page = 0; page < PAGES; page += 1) paged.coll.find().skip(page * PAGE_SIZE).limit(PAGE_SIZE).toArray();
+    });
+
+    const keysetWalk = timeMs(() => {
+      let last: string | undefined;
+      for (let page = 0; page < PAGES; page += 1) {
+        const docs = paged.coll.find(last ? { _id: { $gt: last } } : {}).sort({ _id: 1 }).limit(PAGE_SIZE).toArray();
+        last = docs[docs.length - 1]?._id as string | undefined;
+      }
+    });
+
+    const deepSkip = Math.floor(paged.count * 0.9);
+    const deepSkipPage = timeMs(() => paged.coll.find().skip(deepSkip).limit(PAGE_SIZE).toArray());
+    const pivot = paged.coll.find().sort({ _id: 1 }).skip(deepSkip).limit(1).toArray()[0]?._id as string;
+    const deepKeysetPage = timeMs(() => paged.coll.find({ _id: { $gt: pivot } }).sort({ _id: 1 }).limit(PAGE_SIZE).toArray());
+
+    paginationLines.push(
+      `${paged.name} (${fmtNum(paged.count)} docs), ${PAGES} pages of ${PAGE_SIZE}: ` +
+        `skip/limit ${fmtMs(skipWalk.ms)}, _id keyset ${fmtMs(keysetWalk.ms)}`,
+      `one page at 90%: skip/limit ${fmtMs(deepSkipPage.ms)}, _id keyset ${fmtMs(deepKeysetPage.ms)}`
+    );
+    section("Pagination — skip/limit vs _id keyset", paginationLines);
+  }
+
   // --- filtered count (non-indexed field) — cross-check against the scan ---
   // count() with a non-match-all query always scans every candidate (there is
   // no early exit — it has to check all of them to get an exact count), so it
