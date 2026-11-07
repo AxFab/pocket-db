@@ -38,6 +38,26 @@ export interface OpenOptions {
    * and this option is ignored.
    */
   serialization?: SerializationFormat;
+
+  /**
+   * Upper bound, in bytes, of a single read from the database file
+   * (default 8MiB).
+   *
+   * Every read that covers several records goes through windows of at most
+   * this size: the replay pass at `open()`, query scans (`find()`, `count()`,
+   * `sort()`, `distinct()`), index backfill (`createIndex()`, index refresh
+   * after `compact()`). Query windows start at 64KiB (or this value, if
+   * smaller) and double up to this bound, so a query that stops early reads
+   * little. Peak read memory is about this value plus the largest document,
+   * whatever the size of the file.
+   *
+   * Lower it on memory-constrained hosts; raise it when seeks are expensive
+   * (spinning disks, network storage). A single document larger than this
+   * bound is still read whole. Must be a positive integer.
+   *
+   * See [ADR 0021](../../docs/adr/0021-bounded-windowed-reads.md).
+   */
+  maxReadBytes?: number;
 }
 
 /**
@@ -250,6 +270,15 @@ export interface Collection {
   dropIndex(field: string): DropIndexResult;
 }
 
+/**
+ * Iterates the documents matching a query.
+ *
+ * **Order:** without `sort()`, the order in which documents are returned is
+ * unspecified (documents are currently read in file order, which changes when
+ * a document is updated). Use `sort()` whenever order matters. Match-all
+ * `skip()`/`limit()` pages are slices of the cursor's snapshot (stable under
+ * updates); filtered pages are only stable if nothing is written between them.
+ */
 export interface Cursor {
   next(): Record<string, unknown> | null;
 

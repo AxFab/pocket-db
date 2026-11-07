@@ -2,7 +2,12 @@
 
 ## Status
 
-Accepted (V1).
+Superseded by [ADR 0021](0021-bounded-windowed-reads.md). Accepted (V1) and
+implemented in 0.1.x–0.2.0. Production use on a 3GB database showed that the
+case this ADR treated as an edge case (a collection spread across most of the
+file) is the normal state of an updated log, where the candidate span reaches
+the whole file. ADR 0021 replaces the single span read with bounded windows.
+The `skip()` match-all fast path described below is kept.
 
 ## Context
 

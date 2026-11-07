@@ -2,7 +2,11 @@
 
 ## Status
 
-Accepted (V1).
+Superseded by [ADR 0021](0021-bounded-windowed-reads.md). Accepted (V1) and
+implemented in 0.1.x–0.2.0. Its goal (a `findOne()` must not pay for the whole
+candidate set) is kept, but reached with a window that starts small and grows,
+instead of a `limit`-based decision and an escalation to the unbounded read of
+[ADR 0016](0016-bounded-candidate-range-read.md).
 
 ## Context
 

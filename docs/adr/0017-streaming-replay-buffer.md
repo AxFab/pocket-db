@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted (V1).
+Accepted (V1). Amended by [ADR 0021](0021-bounded-windowed-reads.md): the
+window size becomes the public `maxReadBytes` open option (default unchanged,
+8MiB).
 
 ## Context
 

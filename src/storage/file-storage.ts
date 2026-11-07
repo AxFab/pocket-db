@@ -15,15 +15,8 @@ import {
 } from "./constants.js";
 import { decodeOperationRecord, encodeOperationRecord, readOperationFromBuffer, type OperationRecord } from "./operation-record.js";
 import type { DurabilityMode } from '../types.js'
+import { assertMaxReadBytes, DEFAULT_MAX_READ_BYTES, WindowedRecordReader } from "./windowed-reader.js";
 
-/**
- * Default sliding-window size for {@link FileStorage.readOperations}. Trades
- * syscall count against peak memory: at pocket-db's typical record sizes this
- * reads on the order of thousands of records per underlying `readSync` call,
- * while keeping resident memory bounded to a small multiple of this value
- * regardless of how large the log itself is.
- */
-export const DEFAULT_REPLAY_CHUNK_BYTES = 8 * 1024 * 1024;
 
 /**
  * Upper bound on the `length` passed to a single `readSync` call by
@@ -53,7 +46,13 @@ export class FileStorage {
     initialOffset: number,
     private readonly durability: DurabilityMode,
     /** Raw byte value of the serialization format field in the file header. */
-    readonly serializationFormat: number
+    readonly serializationFormat: number,
+    /**
+     * Upper bound of every read window: replay ({@link readOperations}) and
+     * multi-record reads ({@link createRecordReader}). See the `maxReadBytes`
+     * open option and [ADR 0021](../../docs/adr/0021-bounded-windowed-reads.md).
+     */
+    readonly maxReadBytes: number = DEFAULT_MAX_READ_BYTES
   ) {
     this.currentOffset = initialOffset;
   }
@@ -102,8 +101,11 @@ export class FileStorage {
   static open(
     path: string,
     durability: DurabilityMode = "relaxed",
-    newFileFormatByte: number = SERIALIZATION_FORMAT
+    newFileFormatByte: number = SERIALIZATION_FORMAT,
+    maxReadBytes: number = DEFAULT_MAX_READ_BYTES
   ): FileStorage {
+    assertMaxReadBytes(maxReadBytes);
+
     if (!existsSync(path)) {
       const fd = openSync(path, "wx+");
       const header = Buffer.alloc(FILE_HEADER_BYTES);
@@ -113,7 +115,7 @@ export class FileStorage {
       header.writeUInt8(newFileFormatByte, MAGIC_HEADER_BYTES.byteLength + 2);
       header.writeUInt8(SERIALIZATION_VERSION, MAGIC_HEADER_BYTES.byteLength + 3);
       writeSync(fd, header, 0, header.length, 0);
-      return new FileStorage(fd, path, FILE_HEADER_BYTES, durability, newFileFormatByte);
+      return new FileStorage(fd, path, FILE_HEADER_BYTES, durability, newFileFormatByte, maxReadBytes);
     }
 
     const fd = openSync(path, "r+");
@@ -155,7 +157,7 @@ export class FileStorage {
     }
 
     const fileSize = fstatSync(fd).size;
-    return new FileStorage(fd, path, fileSize, durability, serializationFormat);
+    return new FileStorage(fd, path, fileSize, durability, serializationFormat, maxReadBytes);
   }
 
   close(): void {
@@ -198,6 +200,22 @@ export class FileStorage {
     return readExact(this.fd, length, offset);
   }
 
+  /**
+   * Reads exactly `length` raw bytes at file `offset` into `target`, starting
+   * at `target[0]`. Lets callers reuse one buffer across many reads (the
+   * windowed reader does, to avoid allocating a new multi-MB buffer per
+   * window, which would make V8 run full GCs on external-memory pressure).
+   *
+   * @throws Error if `target` is shorter than `length` or the file ends first.
+   */
+  readRawBytesInto(target: Buffer, offset: number, length: number): void {
+    if (length > target.length) {
+      throw new RangeError("readRawBytesInto: target buffer is too small.");
+    }
+
+    readExactInto(this.fd, target, length, offset);
+  }
+
   writeRawAt(offset: number, data: Buffer): void {
     writeAll(this.fd, data, offset);
   }
@@ -208,40 +226,17 @@ export class FileStorage {
   }
 
   /**
-   * Reads the minimum contiguous byte range that covers every offset in
-   * `offsets`: from the lowest offset to the end of the record starting at
-   * the highest. Used by the cursor's multi-candidate read path so a query
-   * only pulls in the part of the log its candidates actually live in,
-   * instead of the whole file (see `docs/adr/0016-bounded-candidate-range-read.md`).
+   * Creates a reader for a known set of records, given their start offsets in
+   * ascending order. Records close to each other are read together in bounded
+   * windows (at most {@link maxReadBytes}, starting small and growing); isolated
+   * records are read on their own. See {@link WindowedRecordReader} and
+   * [ADR 0021](../../docs/adr/0021-bounded-windowed-reads.md), which replaces
+   * the former single span read (`readBulkRange`, ADR 0016).
    *
-   * The record at the highest offset isn't known to end anywhere in
-   * particular until its length is read, so this costs one small header read
-   * (8 bytes) before the main range read — negligible next to the bytes it
-   * saves skipping.
-   *
-   * `offsets` must be non-empty. The returned buffer is independent of the
-   * file descriptor and remains valid after the file is written to or closed;
-   * `rangeStart` is the absolute file offset the buffer's first byte
-   * corresponds to (callers index into it as `offset - rangeStart`, not
-   * `offset - FILE_HEADER_BYTES`).
+   * @param offsets Ascending record start offsets. Not copied.
    */
-  readBulkRange(offsets: readonly number[]): { buffer: Buffer; rangeStart: number } {
-    let minOffset = offsets[0];
-    let maxOffset = offsets[0];
-
-    for (const offset of offsets) {
-      if (offset < minOffset) minOffset = offset;
-      if (offset > maxOffset) maxOffset = offset;
-    }
-
-    const maxHeader = readExact(this.fd, OPERATION_HEADER_BYTES, maxOffset);
-    const maxPayloadLength = maxHeader.readUInt32BE(OPERATION_IDENTIFIER_BYTES);
-    const maxRecordEnd = maxOffset + OPERATION_HEADER_BYTES + maxPayloadLength + OPERATION_CRC32_BYTES;
-
-    const rangeEnd = Math.min(maxRecordEnd, this.currentOffset);
-    const buffer = readExact(this.fd, rangeEnd - minOffset, minOffset);
-
-    return { buffer, rangeStart: minOffset };
+  createRecordReader(offsets: readonly number[]): WindowedRecordReader {
+    return new WindowedRecordReader(this, offsets, this.maxReadBytes);
   }
 
   /**
@@ -249,7 +244,7 @@ export class FileStorage {
    * whole log in memory at once.
    *
    * Maintains a sliding read window of `chunkBytes` (default
-   * {@link DEFAULT_REPLAY_CHUNK_BYTES}): it fills the window from disk,
+   * {@link maxReadBytes}): it fills the window from disk,
    * yields every record it can fully satisfy from what's buffered, then
    * refills once the remainder can't cover the next record. A single record
    * larger than `chunkBytes` still works correctly — the window grows just
@@ -282,7 +277,7 @@ export class FileStorage {
    * next window refill without risk of the underlying window buffer changing
    * under them.
    */
-  *readOperations(chunkBytes: number = DEFAULT_REPLAY_CHUNK_BYTES): Generator<OperationRecord> {
+  *readOperations(chunkBytes: number = this.maxReadBytes): Generator<OperationRecord> {
     const end = this.currentOffset;
     let fileOffset = FILE_HEADER_BYTES;
     let window: Buffer<ArrayBufferLike> = Buffer.alloc(0);
@@ -386,11 +381,29 @@ export function readExact(
   position: number,
   maxChunkBytes: number = MAX_READ_CHUNK_BYTES
 ): Buffer {
+  const buffer = Buffer.allocUnsafe(length);
+  readExactInto(fd, buffer, length, position, maxChunkBytes);
+  return buffer;
+}
+
+/**
+ * Same as {@link readExact}, into a caller-provided buffer: fills
+ * `buffer[0, length)` from file offset `position`, with each `readSync` call
+ * capped at `maxChunkBytes`.
+ *
+ * @throws Error on a non-positive `maxChunkBytes`, or if the file ends first.
+ */
+export function readExactInto(
+  fd: number,
+  buffer: Buffer,
+  length: number,
+  position: number,
+  maxChunkBytes: number = MAX_READ_CHUNK_BYTES
+): void {
   if (!Number.isInteger(maxChunkBytes) || maxChunkBytes <= 0) {
     throw new Error("readExact: maxChunkBytes must be a positive integer.");
   }
 
-  const buffer = Buffer.allocUnsafe(length);
   let bytesRead = 0;
 
   while (bytesRead < length) {
@@ -403,6 +416,4 @@ export function readExact(
 
     bytesRead += currentRead;
   }
-
-  return buffer;
 }

@@ -179,10 +179,11 @@ benchmark suite reproduce these comparisons (`npm run bench`).
   makes the speedup smaller for very large documents; it is never worse than the
   uncached path in the benchmarks above, but the margin narrows with document
   size.
-- **Bulk-read path is not yet cache-aware.** When a query has two or more
-  candidates the cursor still performs one contiguous bulk read of the candidate
-  range even if some of those documents are already cached. A future change can
-  restrict the bulk read to the range of *missing* candidates.
+- **Window planning is not yet cache-aware.** The cursor plans its read windows
+  over all candidates (see [ADR 0021](adr/0021-bounded-windowed-reads.md)); a
+  cached candidate is never decoded again, but its bytes may still be part of a
+  window read for its neighbours. A future change can plan windows over the
+  *missing* candidates only.
 - **Lazy only.** The cache fills on read (and on write). It is not an eager,
   fully-resident mode — a budget larger than the collection does not pre-load
   documents at open; they are cached as they are first touched.

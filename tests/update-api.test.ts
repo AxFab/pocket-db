@@ -63,8 +63,9 @@ describe("Collection updateOne and updateMany", () => {
       matchedCount: 1,
       modifiedCount: 1
     });
+    // Unsorted find() order is unspecified (ADR 0021): sort to compare.
     assert.deepEqual(
-      users.find({ role: "admin" }).toArray().map((document) => document.count),
+      users.find({ role: "admin" }).sort({ name: 1 }).toArray().map((document) => document.count),
       [2, 1]
     );
 

@@ -1,5 +1,6 @@
 import { FileLock } from "../storage/file-lock.js";
 import { FileStorage } from "../storage/file-storage.js";
+import { DEFAULT_MAX_READ_BYTES } from "../storage/windowed-reader.js";
 import {
   getEncoder,
   SERIALIZATION_FORMAT_AMF3,
@@ -24,7 +25,12 @@ export function open(options: OpenOptions = {}): Database {
 
   const lock = FileLock.acquire(dbPath);
   try {
-    const storage = FileStorage.open(dbPath, options.durability ?? "relaxed", requestedFormatByte);
+    const storage = FileStorage.open(
+      dbPath,
+      options.durability ?? "relaxed",
+      requestedFormatByte,
+      options.maxReadBytes ?? DEFAULT_MAX_READ_BYTES
+    );
     const encoder = getEncoder(storage.serializationFormat);
     return new PocketDatabase(storage, lock, encoder);
   } catch (err) {

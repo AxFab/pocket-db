@@ -20,11 +20,12 @@ made, and what they trade off against.
 | [0013](0013-mongodb-style-object-id.md) | 12-Byte ObjectId-Style Document Identifiers | Accepted |
 | [0014](0014-clone-to-new-file.md) | Clone Writes the Live Data Set to a New File, Separate from `compact()` | Proposed |
 | [0015](0015-lockfree-readonly-sessions.md) | Lock-Free Readonly Sessions via a Sidecar Generation Counter and Per-Record Identity Checks | Proposed |
-| [0016](0016-bounded-candidate-range-read.md) | Multi-Candidate Reads Are Bounded to the Candidate Range, Not the Whole File | Accepted |
+| [0016](0016-bounded-candidate-range-read.md) | Multi-Candidate Reads Are Bounded to the Candidate Range, Not the Whole File | Superseded by [0021](0021-bounded-windowed-reads.md) |
 | [0017](0017-streaming-replay-buffer.md) | Replay Reads the Log Through a Bounded Sliding Window, Not One Whole-File Buffer | Accepted |
-| [0018](0018-lazy-bulk-read-by-limit.md) | The Bulk-Range Read Is Deferred Until `limit` Is Known, With a Bounded Per-Record Fallback | Accepted |
+| [0018](0018-lazy-bulk-read-by-limit.md) | The Bulk-Range Read Is Deferred Until `limit` Is Known, With a Bounded Per-Record Fallback | Superseded by [0021](0021-bounded-windowed-reads.md) |
 | [0019](0019-torn-tail-recovery-on-open.md) | Torn-Tail Recovery on Open, Scoped Strictly to the Trailing Record | Accepted |
 | [0020](0020-multikey-and-partial-indexes.md) | Multikey Indexing Is Automatic and Backed by Array Query Semantics; Partial Indexes Persist a JSON Filter and Are Planned by Structural Implication | Accepted |
+| [0021](0021-bounded-windowed-reads.md) | Every Multi-Record Read Goes Through Bounded, Growing Windows in File Order; Index Backfill Is Deferred to One Pass at the End of Replay | Accepted (decision 3 pending) |
 
 See also the spec-level docs these ADRs reference: [storage.md](../storage.md),
 [file-format.md](../file-format.md), [indexes.md](../indexes.md),

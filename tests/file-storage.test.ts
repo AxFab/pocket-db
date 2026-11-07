@@ -5,7 +5,6 @@ import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { FILE_HEADER_BYTES } from "../src/storage/constants.js";
 import { FileStorage } from "../src/storage/file-storage.js";
-import { readOperationFromBuffer } from "../src/storage/operation-record.js";
 
 const tempDirectories: string[] = [];
 
@@ -165,46 +164,117 @@ describe("FileStorage", () => {
     });
   });
 
-  describe("readBulkRange", () => {
-    it("reads a range covering the given offsets, independent of FILE_HEADER_BYTES", () => {
+  describe("createRecordReader", () => {
+    function appendRecords(storage: FileStorage, payloads: Buffer[]): number[] {
+      const identifier = Buffer.from("ins1", "utf8");
+      return payloads.map((payload) => storage.appendOperation(identifier, payload));
+    }
+
+    function spyOnRawReads(storage: FileStorage): { offset: number; length: number }[] {
+      const calls: { offset: number; length: number }[] = [];
+      const original = storage.readRawBytesInto.bind(storage);
+      (storage as any).readRawBytesInto = (target: Buffer, offset: number, length: number) => {
+        calls.push({ offset, length });
+        return original(target, offset, length);
+      };
+      return calls;
+    }
+
+    it("reads nearby records together in a window and returns each payload", () => {
       const path = join(createTempDirectory(), "test.pdb");
       const storage = FileStorage.open(path);
-      const identifier = Buffer.from("ins1", "utf8");
+      const payloads = Array.from({ length: 50 }, (_, i) => Buffer.from(`record-${i}`, "utf8"));
+      const offsets = appendRecords(storage, payloads);
+      const rawReads = spyOnRawReads(storage);
 
-      const offsetA = storage.appendOperation(identifier, Buffer.from("aaa", "utf8"));
-      const offsetB = storage.appendOperation(identifier, Buffer.from("bbbb", "utf8"));
-      const offsetC = storage.appendOperation(identifier, Buffer.from("ccccc", "utf8"));
-
-      const { buffer, rangeStart } = storage.readBulkRange([offsetA, offsetC]);
+      const reader = storage.createRecordReader(offsets);
+      const read = offsets.map((_, index) => reader.read(index));
 
       storage.close();
 
-      assert.equal(rangeStart, offsetA);
-      // The range must at least span from offsetA to the end of the record at offsetC.
-      assert.ok(buffer.length >= offsetC - offsetA);
-
-      const first = readOperationFromBuffer(buffer, offsetA - rangeStart);
-      const second = readOperationFromBuffer(buffer, offsetB - rangeStart);
-      const third = readOperationFromBuffer(buffer, offsetC - rangeStart);
-
-      assert.equal(first.payload.toString("utf8"), "aaa");
-      assert.equal(second.payload.toString("utf8"), "bbbb");
-      assert.equal(third.payload.toString("utf8"), "ccccc");
+      assert.equal(reader.length, 50);
+      assert.equal(rawReads.length, 1, "50 small adjacent records fit in the first window");
+      read.forEach((operation, index) => {
+        assert.deepEqual(operation.payload, payloads[index]);
+        assert.equal(operation.offset, offsets[index]);
+      });
     });
 
-    it("does not read past the requested range's own file size", () => {
+    it("reads records separated by more than the gap threshold on their own", () => {
       const path = join(createTempDirectory(), "test.pdb");
       const storage = FileStorage.open(path);
-      const identifier = Buffer.from("ins1", "utf8");
+      const [first] = appendRecords(storage, [Buffer.from("first")]);
+      appendRecords(storage, [Buffer.alloc(100 * 1024)]);
+      const [second] = appendRecords(storage, [Buffer.from("second")]);
+      const rawReads = spyOnRawReads(storage);
 
-      const offset = storage.appendOperation(identifier, Buffer.from("only", "utf8"));
-      const { buffer, rangeStart } = storage.readBulkRange([offset]);
+      const reader = storage.createRecordReader([first, second]);
+      assert.equal(reader.read(0).payload.toString(), "first");
+      assert.equal(reader.read(1).payload.toString(), "second");
 
       storage.close();
+      assert.equal(rawReads.length, 0, "no window read for isolated records");
+    });
 
-      assert.equal(rangeStart, offset);
-      const operation = readOperationFromBuffer(buffer, 0);
-      assert.equal(operation.payload.toString("utf8"), "only");
+    it("reads a record that ends past the estimated window end on its own", () => {
+      const path = join(createTempDirectory(), "test.pdb");
+      const storage = FileStorage.open(path);
+      const payloads = [Buffer.from("a"), Buffer.from("b"), Buffer.alloc(20 * 1024, 7)];
+      const offsets = appendRecords(storage, payloads);
+
+      const reader = storage.createRecordReader(offsets);
+      const read = offsets.map((_, index) => reader.read(index));
+
+      storage.close();
+      read.forEach((operation, index) => assert.deepEqual(operation.payload, payloads[index]));
+    });
+
+    it("reads a record larger than maxReadBytes whole", () => {
+      const path = join(createTempDirectory(), "test.pdb");
+      const storage = FileStorage.open(path, "relaxed", undefined, 1024);
+      const payloads = [Buffer.from("small"), Buffer.alloc(10 * 1024, 3), Buffer.from("tail")];
+      const offsets = appendRecords(storage, payloads);
+
+      const reader = storage.createRecordReader(offsets);
+      const read = offsets.map((_, index) => reader.read(index));
+
+      storage.close();
+      read.forEach((operation, index) => assert.deepEqual(operation.payload, payloads[index]));
+    });
+
+    it("tolerates out-of-order access", () => {
+      const path = join(createTempDirectory(), "test.pdb");
+      const storage = FileStorage.open(path);
+      const payloads = Array.from({ length: 20 }, (_, i) => Buffer.from(`r${i}`));
+      const offsets = appendRecords(storage, payloads);
+
+      const reader = storage.createRecordReader(offsets);
+
+      for (const index of [19, 0, 10, 5, 18, 1]) {
+        assert.deepEqual(reader.read(index).payload, payloads[index]);
+      }
+
+      assert.throws(() => reader.read(20), RangeError);
+      storage.close();
+    });
+
+    it("rejects an invalid maxReadBytes at open", () => {
+      const path = join(createTempDirectory(), "test.pdb");
+      assert.throws(() => FileStorage.open(path, "relaxed", undefined, 0), /maxReadBytes/);
+    });
+
+    it("uses maxReadBytes as the default replay window", () => {
+      const path = join(createTempDirectory(), "test.pdb");
+      const storage = FileStorage.open(path, "relaxed", undefined, 16);
+      appendRecords(storage, Array.from({ length: 10 }, (_, i) => Buffer.from(`replay-${i}`)));
+      storage.close();
+
+      const reopened = FileStorage.open(path, "relaxed", undefined, 16);
+      const operations = [...reopened.readOperations()];
+      reopened.close();
+
+      assert.equal(operations.length, 10);
+      assert.equal(operations[9].payload.toString(), "replay-9");
     });
   });
 });

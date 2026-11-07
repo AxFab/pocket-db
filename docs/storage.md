@@ -151,10 +151,13 @@ must ensure no cursors are alive when compaction runs. See
 Secondary indexes are in-memory only. Their definitions (`idx1` records) are
 persisted in the log, but their contents are rebuilt from documents at every
 open. For large databases with many secondary indexes, startup time grows
-proportionally to the number of live documents. The rebuild itself reads
-every existing document via one bulk range read per index (not one `readSync`
-per document — see [ADR 0016](adr/0016-bounded-candidate-range-read.md)), so
-this cost is dominated by JSON decode rather than syscall overhead.
+proportionally to the number of live documents. The rebuild reads every
+existing document in file order through bounded windows (at most
+`maxReadBytes`, see [ADR 0021](adr/0021-bounded-windowed-reads.md)), so its
+memory does not grow with the collection and its cost is dominated by decode
+rather than syscall overhead. Today an index created after its collection's
+documents is rebuilt once per `idx1` record at replay; ADR 0021 plans a single
+backfill pass for all indexes at the end of replay.
 
 Persisted index snapshots that allow skipping the rebuild on open are planned
 for V2.

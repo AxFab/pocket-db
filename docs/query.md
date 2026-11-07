@@ -249,12 +249,41 @@ This is an intentional invariant: cursor iteration is deterministic and
 unaffected by concurrent mutations within the same process.
 
 Each call to `cursor.next()`:
-1. Picks the next candidate from the snapshot.
+1. Picks the next candidate from the snapshot, in file order.
 2. Reads the document from disk at the stored file offset.
 3. Evaluates the full compiled query against the document.
 4. Returns the document if it matches, or advances to the next candidate.
 
 `cursor.toArray()` drains the cursor and collects all matching documents.
+
+### Result order
+
+Without `sort()`, the order of results is **unspecified**. Today the cursor
+reads its snapshot in file order (in batches when a `limit` is set), so an
+updated document, whose new version is appended at the end of the file, moves
+toward the end of the results. Do not rely on insertion order.
+
+Pagination with `skip()`/`limit()` across separate cursors, without `sort()`:
+
+- **Match-all query** (`find().skip(k).limit(n)`): each page is a slice of the
+  snapshot, which keeps documents in their original insertion position even
+  when they are updated. Pages neither overlap nor miss documents as long as
+  no document is inserted or deleted between them. Skipping is O(1).
+- **Filtered query**: pages are consistent as long as nothing is written
+  between them; an update can move a document to another page.
+
+Use `sort({ _id: 1 })` (or any sort on a unique field) when pages must stay
+exact under concurrent writes.
+
+### Reads
+
+Candidates are read through bounded windows (see
+[ADR 0021](adr/0021-bounded-windowed-reads.md)): records close to each other
+(start offsets at most 64KiB apart) are read together, in windows that start
+at 64KiB and double up to the `maxReadBytes` open option (8MiB by default);
+isolated records are read on their own. A selective query therefore reads only
+its own records, a full scan reads the file sequentially, and peak read memory
+does not depend on the size of the database.
 
 ### `limit(count)`
 

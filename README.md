@@ -140,6 +140,7 @@ const db = pocketDb({ path: "./data.pdb" });
 const db = pocketDb("./data.pdb", {
   durability: "strict",      // default: "relaxed"
   serialization: "bson",     // default: "json" — only applies when creating a new file
+  maxReadBytes: 4 * 1024 * 1024, // default: 8MiB
 });
 ```
 
@@ -157,6 +158,10 @@ Selects the document encoding format when **creating a new database file**. Open
 - `"json"` *(default)* — documents stored as UTF-8 JSON. Human-readable, universally compatible.
 - `"bson"` — documents stored as BSON (Binary JSON). Supports double, string, document, array, boolean, null, int32, int64. More compact than JSON for numeric-heavy documents.
 - `"amf3"` — documents stored as AMF3 (Action Message Format 3). A compact binary format supporting undefined, null, boolean, integer, double, string, array, and object.
+
+#### `maxReadBytes`
+
+Upper bound, in bytes, of a single read from the database file (default 8MiB). Replay at `open()`, query scans and index builds read the file in windows of at most this size: peak read memory stays around this value plus the largest document, whatever the size of the database. Query windows start at 64KiB and double up to this bound, so a query that stops early (`findOne()`) reads little. Lower it on memory-constrained hosts, raise it on slow-seek storage. See [ADR 0021](docs/adr/0021-bounded-windowed-reads.md).
 
 ### Database
 

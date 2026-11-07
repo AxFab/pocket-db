@@ -9,7 +9,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Upgrading from 0.2.0: database files are unchanged. One behaviour change to check
+before upgrading: **`find()` without `sort()` no longer returns documents in insertion
+order** (see *Changed*).
+
+### Added
+
+- **`maxReadBytes` open option** (default 8MiB): upper bound of every read from the
+  database file — replay at `open()`, query scans, index builds. Peak read memory is
+  about this value plus the largest document, whatever the size of the database. See
+  [ADR 0021](docs/adr/0021-bounded-windowed-reads.md).
+
+### Changed
+
+- **Unsorted `find()` results are returned in file order, and their order is now
+  documented as unspecified.** An updated document moves toward the end of the
+  results. Code that relied on insertion order must use `sort()`. Match-all pagination
+  (`find().skip(k).limit(n)`) still returns exact slices, stable under updates; filtered
+  pagination without `sort()` is only stable if nothing is written between pages. Use
+  `sort({ _id: 1 })` for exact pages under concurrent writes.
+
 ### Fixed
+
+- **Queries and index builds no longer read buffers as large as the data they cover.**
+  A query whose candidates were spread across the file (a selective index lookup on an
+  updated log, or a full scan of a collection interleaved with others) read the whole
+  span from its first to its last candidate in one buffer: on a 3GB database a 2-result
+  query read up to the whole file, and `find().toArray()`, `count()`, `sort()`,
+  `createIndex()` or an index replayed at `open()` could run out of memory. Every
+  multi-record read now goes through windows that start at 64KiB, double up to
+  `maxReadBytes`, and skip gaps larger than 64KiB; isolated records are read on their
+  own. `findOne()` keeps reading only its first window. Supersedes
+  [ADR 0016](docs/adr/0016-bounded-candidate-range-read.md) and
+  [ADR 0018](docs/adr/0018-lazy-bulk-read-by-limit.md); see
+  [ADR 0021](docs/adr/0021-bounded-windowed-reads.md).
 
 - **Reads of 2GiB or more no longer throw `RangeError [ERR_OUT_OF_RANGE]`.**
   `fs.readSync` rejects a `length` of 2^31 bytes or more in a single call, and the

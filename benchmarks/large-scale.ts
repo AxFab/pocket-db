@@ -32,17 +32,15 @@
  * failing, so `npm run bench:large` is harmless on a checkout that doesn't
  * have them.
  *
- * Two scaling issues were found and fixed while building this (see
- * `docs/adr/0016-bounded-candidate-range-read.md` and
- * `docs/adr/0017-streaming-replay-buffer.md`): `open()` used to read the
+ * Scaling issues found with this benchmark and with production use (see
+ * `docs/adr/0017-streaming-replay-buffer.md` and
+ * `docs/adr/0021-bounded-windowed-reads.md`): `open()` used to read the
  * entire log into one Buffer (peaked at ~3x file size resident — a ~1.9GB
  * file OOM-killed an open() on a 3.8GB-RAM machine), and `find()` used to
- * pre-load the *entire file* for any query with 2+ candidates regardless of
- * where those candidates actually lived in it. Both are now bounded to what
- * the operation actually needs. `rebuildIndex()`/`refreshIndexesAfterCompaction()`
- * were also switched from one `readSync` per existing document to a single
- * bulk range read, which is what the "Index rebuild timing" case below
- * measures directly.
+ * pre-load the whole span between its first and last candidate, which on an
+ * updated or interleaved log is most of the file. Every multi-record read now
+ * goes through windows bounded by `maxReadBytes`. The "Scattered indexed $in"
+ * and "Full scan toArray()" cases below measure exactly that.
  */
 import { existsSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -243,10 +241,9 @@ function benchmarkDataset(path: string, options: { measureIndexRebuild: boolean 
 
   // --- primary-key lookups -------------------------------------------------
   // Run the lookup/scan cases (this section and the two below) before
-  // db.stats() further down: db.stats() does a full bulk read of the entire
-  // log (a multi-hundred-MB to multi-GB allocation) which puts real memory
-  // pressure on the process and triggers extra GC pauses that would otherwise
-  // bleed into these timings. Measuring lookups first, while the process is
+  // db.stats() further down: db.stats() decodes every record of the log
+  // (through the bounded replay window), which puts GC pressure on the
+  // process that would otherwise bleed into these timings. Measuring lookups first, while the process is
   // still "cool" right after open(), gives a cleaner read on their true cost.
   // Pick the largest collection: the one where an O(1) offset lookup mattering
   // is most visible against the alternative (a full scan, see below).
@@ -340,6 +337,59 @@ function benchmarkDataset(path: string, options: { measureIndexRebuild: boolean 
       ...indexedLines
     ]);
   }
+
+  // --- scattered indexed $in ---------------------------------------------
+  // Picks values of each collection's first index spread evenly across the
+  // collection (so their records are far apart in the file) and queries them
+  // with one $in. Reads should scale with the number of results, not with the
+  // distance between them (ADR 0021; ADR 0016 read the whole span).
+  const SCATTERED_VALUES = 20;
+  const scatteredLines: string[] = [];
+
+  for (const c of collectionInfo) {
+    if (c.indexes.length === 0 || c.count < SCATTERED_VALUES) continue;
+
+    const indexField = c.indexes[0].name;
+    const step = Math.floor(c.count / SCATTERED_VALUES);
+    const values: unknown[] = [];
+
+    for (let i = 0; i < SCATTERED_VALUES; i += 1) {
+      const doc = c.coll.find().skip(i * step).limit(1).toArray()[0];
+      const value = doc?.[indexField];
+      if (typeof value === "string" || typeof value === "number") values.push(value);
+    }
+
+    if (values.length < 2) continue;
+
+    const { result, ms } = timeMs(() => c.coll.find({ [indexField]: { $in: values } }).toArray());
+    scatteredLines.push(
+      `${c.name} (${fmtNum(c.count)} docs) on "${indexField}": ${values.length} values → ${fmtNum(result.length)} docs in ${fmtMs(ms)}`
+    );
+  }
+
+  if (scatteredLines.length > 0) {
+    section("Scattered indexed $in — candidates spread across the file", scatteredLines);
+  }
+
+  // --- full scan toArray() ---------------------------------------------------
+  // Decodes and keeps every document of the collection (the result set is
+  // inherent to toArray()); what must not appear on top of it is a read buffer
+  // the size of the collection's span in the file. RSS is sampled before and
+  // after; a large jump beyond the decoded documents points at the read path.
+  const scanLines: string[] = [];
+
+  for (const c of [...collectionInfo].sort((a, b) => a.count - b.count)) {
+    if (c.count === 0) continue;
+    const rssBefore = process.memoryUsage().rss;
+    const { result, ms } = timeMs(() => c.coll.find().toArray());
+    const rssAfter = process.memoryUsage().rss;
+    scanLines.push(
+      `${c.name} (${fmtNum(c.count)} docs): ${fmtNum(result.length)} docs in ${fmtMs(ms)}, ` +
+        `RSS ${fmtBytes(rssBefore)} → ${fmtBytes(rssAfter)}`
+    );
+  }
+
+  section("Full scan toArray() — time and RSS", scanLines);
 
   // --- filtered count (non-indexed field) — cross-check against the scan ---
   // count() with a non-match-all query always scans every candidate (there is

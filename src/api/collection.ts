@@ -20,8 +20,7 @@ import type { DocumentEncoder } from "../storage/encoding/document-encoder.js";
 import type { FileStorage } from "../storage/file-storage.js";
 import { encodeCreateIndexPayload, encodeDropIndexPayload } from "../storage/index-operation.js";
 import { encodeDropCollectionPayload } from "../storage/collection-operation.js";
-import { readOperationFromBuffer } from "../storage/operation-record.js";
-import { PocketCursor } from "./cursor.js";
+import { PocketCursor, sortCandidatesByOffset } from "./cursor.js";
 import { DocumentCache, type DocumentCacheStats } from "./document-cache.js";
 import type {
   Collection,
@@ -345,13 +344,8 @@ export class PocketCollection implements Collection {
     const compiledQuery = compileQuery(query);
     const plan = this.indexManager.plan(compiledQuery, this.primaryIndex);
 
-    // The bulk-range pre-load that used to happen here unconditionally (see
-    // git history / ADR 0016) has moved into `PocketCursor` itself and is now
-    // lazy: whether it's worth reading the whole candidate span in one shot
-    // depends on `limit()`, which callers like `findOne()` only set *after*
-    // `find()` returns (`find(query).limit(1)`) — so `find()` can no longer
-    // make that call itself. See `PocketCursor`'s `resolveBulkRange` for the
-    // deferred decision and ADR 0018.
+    // The cursor reads its candidates in file order through bounded windows
+    // (see `PocketCursor` and ADR 0021); nothing is read here.
     return new PocketCursor(
       this.storage,
       plan.residualQuery,
@@ -589,28 +583,9 @@ export class PocketCollection implements Collection {
   refreshIndexesAfterCompaction(): void {
     this.indexManager.clearAllIndexContents();
 
-    const candidates = this.primaryIndex.snapshot();
-
-    if (candidates.length === 0) {
-      return;
-    }
-
-    // Same bulk-range read as rebuildIndex() and find()'s multi-candidate
-    // scan — one range read instead of one readOperationAtOffset call per
-    // document, which matters here just as much: compact() is precisely the
-    // maintenance operation someone reaches for on a large database.
-    const { buffer, rangeStart } = this.storage.readBulkRange(candidates.map((candidate) => candidate.offset));
-
-    for (const candidate of candidates) {
-      const operation = readOperationFromBuffer(buffer, candidate.offset - rangeStart);
-
-      if (!operation.identifier.equals(PUT_DOCUMENT_OPERATION)) {
-        throw new Error("Invalid index refresh candidate: expected a put document operation.");
-      }
-
-      const document = decodePutDocumentPayload(operation.payload, this.encoder).document;
-      this.indexManager.updateDocument(document as DocumentRecord, candidate);
-    }
+    this.forEachLiveDocument((document, candidate) => {
+      this.indexManager.updateDocument(document, candidate);
+    }, "Invalid index refresh candidate: expected a put document operation.");
   }
 
   private assertNotDropped(): void {
@@ -765,38 +740,54 @@ export class PocketCollection implements Collection {
    * Backfills a newly created (or replayed) index from every document
    * currently in the collection.
    *
-   * Uses the same bulk-range read as `find()`'s multi-candidate scan (see
-   * `FileStorage.readBulkRange`) instead of one `readOperationAtOffset` call
-   * per document: on a collection with N existing documents that's 2
-   * syscalls total instead of up to 3×N. This matters most exactly where
-   * rebuilding is most expensive — `createIndex()` called on an
-   * already-populated collection, and replaying an `idx1` record for a
-   * collection whose documents were all inserted before it in the log (see
-   * `docs/adr/0003-replay-based-startup.md`'s documented O(documents ×
-   * indexes) startup cost).
+   * Reads the live documents in file order through bounded windows (see
+   * `forEachLiveDocument`), so memory stays bounded by `maxReadBytes` however
+   * large or scattered the collection is. Called by `createIndex()` on an
+   * already-populated collection, and when replaying an `idx1` record for a
+   * collection whose documents were inserted before it in the log (see
+   * `docs/adr/0003-replay-based-startup.md`'s O(documents × indexes) startup
+   * cost; ADR 0021 plans to defer this to a single pass at the end of replay).
    */
   private rebuildIndex(_definition: SecondaryIndexDefinition): void {
-    const candidates = this.primaryIndex.snapshot();
+    this.forEachLiveDocument((document, candidate) => {
+      this.indexManager.updateDocument(document, candidate);
+    }, "Invalid index rebuild candidate: expected a put document operation.");
+  }
+
+  /**
+   * Calls `visit` once for every live document of the collection, decoded,
+   * with its `{ id, offset }` candidate.
+   *
+   * Candidates are sorted by offset and read through the storage's windowed
+   * reader (ADR 0021): nearby records share a read of at most `maxReadBytes`,
+   * isolated records are read on their own. Visit order is file order.
+   *
+   * @param visit          Callback receiving each document and its candidate.
+   * @param invalidMessage Error message thrown if an offset does not point to
+   *                       a `put1` record (corrupt in-memory state).
+   */
+  private forEachLiveDocument(
+    visit: (document: DocumentRecord, candidate: { id: string; offset: number }) => void,
+    invalidMessage: string
+  ): void {
+    const candidates = sortCandidatesByOffset(this.primaryIndex.snapshot());
 
     if (candidates.length === 0) {
       return;
     }
 
-    const { buffer, rangeStart } = this.storage.readBulkRange(candidates.map((candidate) => candidate.offset));
+    const reader = this.storage.createRecordReader(candidates.map((candidate) => candidate.offset));
 
-    for (const candidate of candidates) {
-      const operation = readOperationFromBuffer(buffer, candidate.offset - rangeStart);
+    for (let index = 0; index < candidates.length; index += 1) {
+      const operation = reader.read(index);
 
       if (!operation.identifier.equals(PUT_DOCUMENT_OPERATION)) {
-        throw new Error("Invalid index rebuild candidate: expected a put document operation.");
+        throw new Error(invalidMessage);
       }
 
       const document = decodePutDocumentPayload(operation.payload, this.encoder).document;
-
-      this.indexManager.updateDocument(document as DocumentRecord, {
-        id: candidate.id,
-        offset: candidate.offset
-      });
+      const candidate = candidates[index];
+      visit(document as DocumentRecord, { id: candidate.id, offset: candidate.offset });
     }
   }
 
