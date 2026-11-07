@@ -533,12 +533,13 @@ export class PocketCollection implements Collection {
     return this.primaryIndex.has(id);
   }
 
-  addPrimaryIndexEntry(id: string, offset: number, document?: Record<string, unknown>): void {
+  /**
+   * Points the primary index entry of `id` at `offset` (replay of a `put1`).
+   * Secondary indexes are not touched: their contents are built by
+   * {@link backfillIndexesAfterReplay} once replay is complete.
+   */
+  addPrimaryIndexEntry(id: string, offset: number): void {
     this.primaryIndex.set(id, offset);
-
-    if (document) {
-      this.indexManager.updateDocument(document as DocumentRecord, { id, offset });
-    }
   }
 
   deletePrimaryIndexEntry(id: string): void {
@@ -547,13 +548,53 @@ export class PocketCollection implements Collection {
     this.cache?.invalidate(id);
   }
 
+  /**
+   * Registers an index definition read from an `idx1` record during replay,
+   * **without** populating it: index contents are built once, for every index
+   * of the collection, by {@link backfillIndexesAfterReplay} at the end of
+   * replay (ADR 0021, decision 3). Until then the index is empty, which is
+   * safe because nothing reads index contents during replay.
+   */
   createIndexFromReplay(
     field: string,
     type: SecondaryIndexType,
     unique: boolean,
     partialFilterExpression?: Query
   ): void {
-    this.createIndexInMemory(field, type, unique, partialFilterExpression);
+    assertIndexField(field);
+    this.indexManager.createIndex(field, type, unique, partialFilterExpression);
+  }
+
+  /**
+   * Builds the contents of every index of the collection in one pass, at the
+   * end of replay: each live document is read (in file order, through bounded
+   * windows) and decoded **once**, then added to all indexes. Then checks every
+   * `unique` index for duplicates.
+   *
+   * The final contents depend only on the final live documents and the final
+   * index definitions, so this gives the same result as populating each index
+   * at its `idx1` record and maintaining it through later records.
+   *
+   * @throws Error if a `unique` index holds a duplicated value. That can only
+   *   come from a file written outside the normal write path (writes are
+   *   checked before the append, ADR 0007); `open()` fails, as before.
+   */
+  backfillIndexesAfterReplay(): void {
+    const definitions = this.indexManager.definitions;
+
+    if (definitions.length === 0) {
+      return;
+    }
+
+    this.forEachLiveDocument((document, candidate) => {
+      this.indexManager.addDocument(document, candidate);
+    }, "Invalid index backfill candidate: expected a put document operation.");
+
+    for (const definition of definitions) {
+      if (definition.unique) {
+        this.assertNoDuplicate(definition.field);
+      }
+    }
   }
 
   dropFromReplay(): void {
@@ -584,7 +625,7 @@ export class PocketCollection implements Collection {
     this.indexManager.clearAllIndexContents();
 
     this.forEachLiveDocument((document, candidate) => {
-      this.indexManager.updateDocument(document, candidate);
+      this.indexManager.addDocument(document, candidate);
     }, "Invalid index refresh candidate: expected a put document operation.");
   }
 
@@ -716,20 +757,24 @@ export class PocketCollection implements Collection {
     assertIndexField(field);
     const isNewIndex = !this.indexManager.hasIndex(field);
     const definition = this.indexManager.createIndex(field, type, unique, partialFilterExpression);
+
+    // An index that already existed (same definition) is already populated
+    // and maintained by every write: nothing to backfill or check.
+    if (!isNewIndex) {
+      return definition;
+    }
+
     this.rebuildIndex(definition);
 
     // Only a brand-new unique index can contain pre-existing duplicates — once
     // created, every subsequent write is checked by assertUnique/assertUniqueBatch,
     // so an index that already existed can never have drifted into conflict.
-    if (isNewIndex && unique) {
-      const duplicateIds = this.indexManager.findDuplicate(field);
-
-      if (duplicateIds) {
+    if (unique) {
+      try {
+        this.assertNoDuplicate(field);
+      } catch (error) {
         this.indexManager.removeIndex(field);
-        throw new Error(
-          `Cannot create unique index on "${field}": documents ${duplicateIds.map((id) => `"${id}"`).join(", ")} ` +
-          "share the same value."
-        );
+        throw error;
       }
     }
 
@@ -737,20 +782,33 @@ export class PocketCollection implements Collection {
   }
 
   /**
-   * Backfills a newly created (or replayed) index from every document
-   * currently in the collection.
+   * Throws if the index on `field` holds a value shared by several documents.
+   * @throws Error naming the field and the conflicting document ids.
+   */
+  private assertNoDuplicate(field: string): void {
+    const duplicateIds = this.indexManager.findDuplicate(field);
+
+    if (duplicateIds) {
+      throw new Error(
+        `Cannot create unique index on "${field}": documents ${duplicateIds.map((id) => `"${id}"`).join(", ")} ` +
+        "share the same value."
+      );
+    }
+  }
+
+  /**
+   * Backfills a newly created index (runtime `createIndex()`) from every
+   * document currently in the collection. Only that index is fed: the other
+   * indexes of the collection are already up to date.
    *
    * Reads the live documents in file order through bounded windows (see
    * `forEachLiveDocument`), so memory stays bounded by `maxReadBytes` however
-   * large or scattered the collection is. Called by `createIndex()` on an
-   * already-populated collection, and when replaying an `idx1` record for a
-   * collection whose documents were inserted before it in the log (see
-   * `docs/adr/0003-replay-based-startup.md`'s O(documents × indexes) startup
-   * cost; ADR 0021 plans to defer this to a single pass at the end of replay).
+   * large or scattered the collection is. Indexes replayed at `open()` are
+   * populated by {@link backfillIndexesAfterReplay} instead.
    */
-  private rebuildIndex(_definition: SecondaryIndexDefinition): void {
+  private rebuildIndex(definition: SecondaryIndexDefinition): void {
     this.forEachLiveDocument((document, candidate) => {
-      this.indexManager.updateDocument(document, candidate);
+      this.indexManager.addDocumentToIndex(definition.field, document, candidate);
     }, "Invalid index rebuild candidate: expected a put document operation.");
   }
 

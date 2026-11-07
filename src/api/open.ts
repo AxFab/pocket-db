@@ -24,8 +24,10 @@ export function open(options: OpenOptions = {}): Database {
     : SERIALIZATION_FORMAT_JSON;
 
   const lock = FileLock.acquire(dbPath);
+  let storage: FileStorage | undefined;
+
   try {
-    const storage = FileStorage.open(
+    storage = FileStorage.open(
       dbPath,
       options.durability ?? "relaxed",
       requestedFormatByte,
@@ -34,8 +36,10 @@ export function open(options: OpenOptions = {}): Database {
     const encoder = getEncoder(storage.serializationFormat);
     return new PocketDatabase(storage, lock, encoder);
   } catch (err) {
-    // Always release the lock if anything goes wrong during open/init, so the
-    // database file is not left permanently locked after a failed open call.
+    // Always release the file descriptor and the lock if anything goes wrong
+    // during open/init (e.g. a unique conflict found by the index backfill),
+    // so a failed open neither leaks a descriptor nor leaves the file locked.
+    storage?.close();
     lock.release();
     throw err;
   }

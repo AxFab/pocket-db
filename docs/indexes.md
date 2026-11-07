@@ -287,9 +287,11 @@ actual value-to-document mappings) are not persisted. They are rebuilt from the
 `put1` records in the log at every open.
 
 Consequence: startup time grows with the number of live documents when secondary
-indexes exist. For a collection with N documents and K secondary indexes, startup
-requires N document reads from disk (one per `put1`) plus N × K index insertions
-in memory.
+indexes exist. For a collection with N live documents and K secondary indexes,
+startup reads and decodes each of the N documents once (in one pass, after the
+replay of the log, see [ADR 0021](adr/0021-bounded-windowed-reads.md)) plus
+N × K index insertions in memory. Collections without indexes decode no
+document at open.
 
 Persisted index snapshots that eliminate the rebuild cost are planned for V2.
 

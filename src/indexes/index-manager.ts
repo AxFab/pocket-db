@@ -181,6 +181,14 @@ export class IndexManager {
     return this.indexesByField.get(field)?.findDuplicate();
   }
 
+  /**
+   * Adds a document to the single index on `field` (no-op if there is none).
+   * Used to backfill a newly created index without touching the others.
+   */
+  addDocumentToIndex(field: string, document: DocumentRecord, candidate: IndexCandidate): void {
+    this.indexesByField.get(field)?.add(document, candidate);
+  }
+
   addDocument(document: DocumentRecord, candidate: IndexCandidate): void {
     for (const index of this.indexesByField.values()) {
       index.add(document, candidate);

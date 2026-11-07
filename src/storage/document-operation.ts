@@ -10,11 +10,15 @@ export interface PutDocumentOperation {
   document: Record<string, unknown>;
 }
 
-export interface DecodedPutDocumentOperation {
+export interface DecodedPutDocumentOperation extends DecodedPutDocumentIdentity {
+  document: Record<string, unknown>;
+}
+
+/** The identity part of a `put1` payload: which document of which collection. */
+export interface DecodedPutDocumentIdentity {
   collectionId: Buffer;
   documentId: Buffer;
   documentIdHex: string;
-  document: Record<string, unknown>;
 }
 
 export interface DeleteDocumentOperation {
@@ -50,6 +54,29 @@ export function encodePutDocumentPayload(operation: PutDocumentOperation, encode
   );
 
   return payload;
+}
+
+/**
+ * Decodes only the collection id and document id of a `put1` payload (its
+ * first 16 bytes), without decoding the document itself.
+ *
+ * Used where only the identity matters: replay (which builds the primary
+ * index and defers index contents to one backfill pass, see ADR 0021),
+ * `compact()` and `stats()` liveness checks. The record's CRC has already
+ * been verified by the storage layer; the document body is validated when it
+ * is decoded with {@link decodePutDocumentPayload}.
+ */
+export function decodePutDocumentIdentity(payload: Buffer): DecodedPutDocumentIdentity {
+  if (payload.byteLength < 4 + DOCUMENT_IDENTIFIER_BYTES) {
+    throw new Error("Invalid put document operation: payload too short.");
+  }
+
+  const collectionId = Buffer.from(payload.subarray(0, 4));
+  const documentId = Buffer.from(payload.subarray(4, 4 + DOCUMENT_IDENTIFIER_BYTES));
+  assertCollectionId(collectionId);
+  assertDocumentId(documentId);
+
+  return { collectionId, documentId, documentIdHex: documentId.toString("hex") };
 }
 
 export function decodePutDocumentPayload(payload: Buffer, encoder: DocumentEncoder): DecodedPutDocumentOperation {

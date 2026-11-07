@@ -28,9 +28,24 @@ order** (see *Changed*).
   (`find().skip(k).limit(n)`) still returns exact slices, stable under updates; filtered
   pagination without `sort()` is only stable if nothing is written between pages. Use
   `sort({ _id: 1 })` for exact pages under concurrent writes.
+- **`open()` builds indexes in one pass at the end of replay.** Replay no longer decodes
+  documents: it only reads each record's identity to rebuild the primary indexes. Each
+  collection with indexes then reads its live documents once and feeds all its indexes,
+  instead of re-reading and decoding the whole collection for every index created after
+  its documents. On a 1.1GB file with 3 such indexes, `open()` went from 24s to 19s
+  (from 11s with the CRC change below). A document whose body cannot be decoded (the
+  record CRC is still checked) now fails `open()` only in an indexed collection; elsewhere
+  it fails when it is read. `createIndex()` on a populated collection now feeds only the
+  new index.
+- **CRC-32 uses `zlib.crc32` when available** (Node 20.15 / 22.2 and later; same values,
+  JS fallback kept for Node 18): about 40x faster, it was most of the replay time on large
+  files. Also speeds up `stats()` and `compact()`, which no longer decode documents either.
 
 ### Fixed
 
+- **A failed `open()` no longer leaks the file descriptor.** When opening threw after the
+  file was opened (corrupt record, unique conflict found while building indexes), the
+  lock was released but the descriptor stayed open.
 - **Queries and index builds no longer read buffers as large as the data they cover.**
   A query whose candidates were spread across the file (a selective index lookup on an
   updated log, or a full scan of a collection interleaved with others) read the whole

@@ -151,13 +151,17 @@ must ensure no cursors are alive when compaction runs. See
 Secondary indexes are in-memory only. Their definitions (`idx1` records) are
 persisted in the log, but their contents are rebuilt from documents at every
 open. For large databases with many secondary indexes, startup time grows
-proportionally to the number of live documents. The rebuild reads every
-existing document in file order through bounded windows (at most
-`maxReadBytes`, see [ADR 0021](adr/0021-bounded-windowed-reads.md)), so its
-memory does not grow with the collection and its cost is dominated by decode
-rather than syscall overhead. Today an index created after its collection's
-documents is rebuilt once per `idx1` record at replay; ADR 0021 plans a single
-backfill pass for all indexes at the end of replay.
+proportionally to the number of live documents of indexed collections.
+
+During replay, `put1` records only update the primary index (the document body
+is not decoded) and `idx1` records only register the index definition. Once
+the whole log has been replayed, each collection that has indexes reads its
+live documents once, in file order through bounded windows (at most
+`maxReadBytes`), decodes each document once and adds it to all its indexes;
+`unique` indexes are then checked for duplicates (a conflict fails `open()`).
+See [ADR 0021](adr/0021-bounded-windowed-reads.md). Consequence: a document
+body that fails to decode is detected at `open()` only in an indexed
+collection; the record CRC is always checked.
 
 Persisted index snapshots that allow skipping the rebuild on open are planned
 for V2.

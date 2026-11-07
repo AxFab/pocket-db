@@ -17,7 +17,7 @@ import {
   TRANSACTION_BEGIN_OPERATION,
   TRANSACTION_COMMIT_OPERATION
 } from "../storage/constants.js";
-import { decodeDeleteDocumentPayload, decodePutDocumentPayload } from "../storage/document-operation.js";
+import { decodeDeleteDocumentPayload, decodePutDocumentIdentity } from "../storage/document-operation.js";
 import type { DocumentEncoder } from "../storage/encoding/document-encoder.js";
 import type { FileLock } from "../storage/file-lock.js";
 import type { FileStorage } from "../storage/file-storage.js";
@@ -129,7 +129,7 @@ export class PocketDatabase implements Database {
 
           // Update the primary index offset for moved documents.
           if (operation.identifier.equals(PUT_DOCUMENT_OPERATION)) {
-            const { collectionId, documentIdHex } = decodePutDocumentPayload(operation.payload, this.encoder);
+            const { collectionId, documentIdHex } = decodePutDocumentIdentity(operation.payload);
             this.collectionsById.get(collectionId.toString("hex"))?.updateDocumentOffset(documentIdHex, writeHead);
           }
         }
@@ -176,7 +176,7 @@ export class PocketDatabase implements Database {
     }
 
     if (id.equals(PUT_DOCUMENT_OPERATION)) {
-      const docOp = decodePutDocumentPayload(operation.payload, this.encoder);
+      const docOp = decodePutDocumentIdentity(operation.payload);
       const collection = this.collectionsById.get(docOp.collectionId.toString("hex"));
       if (!collection) return false;
       // Keep only the version whose offset matches what the primary index points to.
@@ -257,7 +257,26 @@ export class PocketDatabase implements Database {
     return null;
   }
 
+  /**
+   * Replays the log to rebuild in-memory state (ADR 0003), then builds index
+   * contents.
+   *
+   * During the replay pass, `put1` records only update primary indexes (their
+   * documents are not decoded) and `idx1` records only register definitions.
+   * Once the whole log has been replayed, every collection that has indexes
+   * reads its live documents once, in file order, and feeds all its indexes
+   * (ADR 0021, decision 3): one decode per live document, whatever the number
+   * of indexes, and none for superseded versions or unindexed collections.
+   */
   private loadCollections(): void {
+    this.replayLog();
+
+    for (const collection of this.collectionsById.values()) {
+      collection.backfillIndexesAfterReplay();
+    }
+  }
+
+  private replayLog(): void {
     let transactionOperations: OperationRecord[] | null = null;
 
     for (const operation of this.storage.readOperations()) {
@@ -300,14 +319,16 @@ export class PocketDatabase implements Database {
     }
 
     if (operation.identifier.equals(PUT_DOCUMENT_OPERATION)) {
-      const documentOperation = decodePutDocumentPayload(operation.payload, this.encoder);
+      // Identity only: the document body is not decoded during replay. Index
+      // contents are built in one pass at the end (see `loadCollections`).
+      const documentOperation = decodePutDocumentIdentity(operation.payload);
       const collection = this.collectionsById.get(documentOperation.collectionId.toString("hex"));
 
       if (!collection) {
         throw new Error("Invalid put document operation: unknown collection identifier.");
       }
 
-      collection.addPrimaryIndexEntry(documentOperation.documentIdHex, operation.offset ?? 0, documentOperation.document);
+      collection.addPrimaryIndexEntry(documentOperation.documentIdHex, operation.offset ?? 0);
       return;
     }
 

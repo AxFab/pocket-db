@@ -6,6 +6,8 @@ Accepted (V1). Persisted index snapshots planned for V2 (see Consequences).
 Amended by [ADR 0021](0021-bounded-windowed-reads.md): `idx1` no longer
 rebuilds the index when it is replayed; index contents are built in one pass
 at the end of replay, and `put1` documents are no longer decoded during replay.
+Startup cost is now O(live documents of indexed collections), decoded once,
+instead of O(documents × indexes).
 
 ## Context
 

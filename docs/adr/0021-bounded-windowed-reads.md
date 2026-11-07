@@ -2,8 +2,7 @@
 
 ## Status
 
-Accepted (V1.2). Decisions 1, 2 and 4 are implemented (0.2.1); decision 3
-(deferred index backfill) is not implemented yet. Supersedes [ADR 0016](0016-bounded-candidate-range-read.md)
+Accepted and implemented (V1.2, 0.2.1). Supersedes [ADR 0016](0016-bounded-candidate-range-read.md)
 and [ADR 0018](0018-lazy-bulk-read-by-limit.md). Amends
 [ADR 0003](0003-replay-based-startup.md) (when index contents are built during
 replay) and [ADR 0017](0017-streaming-replay-buffer.md) (the replay window size
@@ -239,10 +238,11 @@ approaches it once this ADR is implemented.
 - **A malformed document body is no longer detected at `open()`** if its
   collection has no index. The record CRC still is, so on-disk corruption is
   still caught at open. A document that passes its CRC but fails to decode
-  (encoder bug) surfaces when it is first read instead. Planned mitigation, to
-  be decided with decision 3: an explicit verification pass that decodes the
-  live documents of collections without indexes (as an open option or a
-  `verify()` method), reusing the same windowed backfill routine.
+  (encoder bug) surfaces when it is first read instead. In an indexed
+  collection it still fails `open()`, from the backfill. Planned mitigation
+  (not implemented): an explicit verification pass that decodes the live
+  documents of collections without indexes (an open option or a `verify()`
+  method), reusing the same windowed backfill routine.
 - **Behaviour change: result order of unsorted `find()`.** Code that relied on
   insertion order must add `sort()`. Match-all `skip()`/`limit()` pagination
   stays stable under updates (pages are snapshot slices); filtered pagination
@@ -307,10 +307,27 @@ versus this implementation:
 | `individuals.find().toArray()` (290K docs, span = whole file) | 7.7–8.9s, peak RSS 3.0GB | 7.9–10.5s, peak RSS 2.0GB |
 | `sources.find().toArray()` (593K docs) | 4.0s, peak RSS 2.06GB | 1.8s, peak RSS 0.99GB |
 
-`open()` time is unchanged: it is dominated by decoding every `put1` during
-replay and again for each rebuilt index, which is what decision 3 addresses.
-Full-scan times vary by ±20% between runs on this host for both versions (GC
-with a heap close to the RAM limit).
+With decisions 1, 2 and 4 alone, `open()` time was unchanged (24–28s): it was
+dominated by decoding every `put1` during replay and again for each rebuilt
+index. Full-scan times vary by ±20% between runs on this host for both
+versions (GC with a heap close to the RAM limit).
+
+Decision 3, measured on the same file and host (`open()` with the 3 indexes):
+
+| Step | Windows only | + single backfill | + native CRC-32 |
+|---|---|---|---|
+| Replay pass | 8.8s (est.) | 8.8s | 4.0s |
+| Index contents | ~15s (3 rebuilds) | 10.3s (1 pass) | 7.3s |
+| `open()` total | 24s | 19s | 10.6–11.2s |
+| Peak RSS | 0.88–0.91GB | 0.89–0.90GB | 0.93GB |
+
+The replay pass was mostly CRC-32 in JS (464ms per 64MB on this host, ~8s for
+the file). `crc32()` now uses `zlib.crc32` when the runtime has it (Node
+20.15 / 22.2 and later; 11ms per 64MB, same values) and keeps the JS loop as a
+fallback for Node 18. What remains is I/O, the copy of every payload by
+`readOperationFromBuffer` during replay, and the JSON decode of the 1.1M live
+documents of indexed collections, which only persisted index snapshots (V2)
+remove.
 
 ## Test and Benchmark Plan
 
