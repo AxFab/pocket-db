@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Reads of 2GiB or more no longer throw `RangeError [ERR_OUT_OF_RANGE]`.**
+  `fs.readSync` rejects a `length` of 2^31 bytes or more in a single call, and the
+  internal `readExact` helper requested the whole range at once. Any bulk read
+  spanning 2GiB or more of the log crashed: `find()` without `limit` (with 2 or
+  more candidates), `count()` with a query, `sort()`, `compact()`, and `open()`
+  when replaying an index created after its collection's documents (the database
+  could not be opened at all). Each `readSync` call is now capped at 512MiB
+  (`MAX_READ_CHUNK_BYTES`). This fixes the crash only: those reads still allocate
+  a buffer as large as the range they cover, so memory use is unchanged.
+
 ## [0.2.0] — 2026-10-03
 
 Upgrading from 0.1.x: existing database files open unchanged, and no migration or

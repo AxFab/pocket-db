@@ -25,6 +25,23 @@ import type { DurabilityMode } from '../types.js'
  */
 export const DEFAULT_REPLAY_CHUNK_BYTES = 8 * 1024 * 1024;
 
+/**
+ * Upper bound on the `length` passed to a single `readSync` call by
+ * {@link readExact}.
+ *
+ * Node's `fs.readSync` coerces `length` to a signed 32-bit integer and rejects
+ * anything above `kIoMaxLength` (2^31 - 1): a single request of 2GiB or more
+ * throws `RangeError [ERR_OUT_OF_RANGE]` even though the target `Buffer`
+ * itself can be that large. `readExact` therefore splits every read into
+ * syscalls of at most this many bytes.
+ *
+ * This bounds the size of each syscall only, not memory: the destination
+ * buffer is still allocated at its full length up front. 512MiB keeps a wide
+ * margin below the platform limit while remaining far larger than any read
+ * where per-syscall overhead could matter.
+ */
+export const MAX_READ_CHUNK_BYTES = 512 * 1024 * 1024;
+
 export class FileStorage {
   private currentOffset: number;
   private tornTailRecovered = false;
@@ -344,12 +361,41 @@ function writeAll(fd: number, buffer: Buffer, position: number): void {
   }
 }
 
-function readExact(fd: number, length: number, position: number): Buffer {
-  const buffer = Buffer.alloc(length);
+/**
+ * Reads exactly `length` bytes starting at file offset `position`.
+ *
+ * Loops over partial reads until the buffer is full and throws if end-of-file
+ * is reached first. Each underlying `readSync` call requests at most
+ * `maxChunkBytes` bytes (default {@link MAX_READ_CHUNK_BYTES}), so ranges of
+ * 2GiB or more do not hit Node's per-call `length` limit.
+ *
+ * The buffer is allocated uninitialized: every byte is either overwritten by
+ * a read or the function throws before returning it.
+ *
+ * Exported for tests only (to exercise chunking with a small `maxChunkBytes`);
+ * not part of the public API.
+ *
+ * @param fd            Open file descriptor.
+ * @param length        Number of bytes to read.
+ * @param position      Absolute file offset of the first byte.
+ * @param maxChunkBytes Maximum `length` requested per `readSync` call.
+ */
+export function readExact(
+  fd: number,
+  length: number,
+  position: number,
+  maxChunkBytes: number = MAX_READ_CHUNK_BYTES
+): Buffer {
+  if (!Number.isInteger(maxChunkBytes) || maxChunkBytes <= 0) {
+    throw new Error("readExact: maxChunkBytes must be a positive integer.");
+  }
+
+  const buffer = Buffer.allocUnsafe(length);
   let bytesRead = 0;
 
   while (bytesRead < length) {
-    const currentRead = readSync(fd, buffer, bytesRead, length - bytesRead, position + bytesRead);
+    const chunk = Math.min(length - bytesRead, maxChunkBytes);
+    const currentRead = readSync(fd, buffer, bytesRead, chunk, position + bytesRead);
 
     if (currentRead === 0) {
       throw new Error("Invalid operation record: unexpected end of file.");
