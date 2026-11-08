@@ -34,7 +34,7 @@ export function open(options: OpenOptions = {}): Database {
       options.maxReadBytes ?? DEFAULT_MAX_READ_BYTES
     );
     const encoder = getEncoder(storage.serializationFormat);
-    return new PocketDatabase(storage, lock, encoder);
+    return new PocketDatabase(storage, lock, encoder, { verify: options.verify ?? false });
   } catch (err) {
     // Always release the file descriptor and the lock if anything goes wrong
     // during open/init (e.g. a unique conflict found by the index backfill),

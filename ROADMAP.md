@@ -46,56 +46,53 @@ benchmarks against SQLite, LokiJS, lowdb and a JSON file.
   index; keyset pagination `find({ _id: { $gt: last } }).sort({ _id: 1 }).limit(n)`
   ([ADR 0022](docs/adr/0022-id-ordered-view-and-id-pagination.md)).
 - Unsorted `find()` order documented as unspecified.
+- `db.verify()` and the `verify` open option: decode every live document and
+  report (or fail `open()` on) invalid ones, the check replay no longer does
+  for unindexed collections ([ADR 0024](docs/adr/0024-document-verification.md)).
 
 ## Next (V2) — performance and robustness
 
 Roughly in priority order.
 
-1. **Verification pass for collections without indexes.** Since replay no
-   longer decodes documents, a document body that fails to decode (record CRC
-   valid) is only detected at `open()` in an indexed collection. Add an
-   explicit check that decodes the live documents of the other collections
-   (open option or `verify()` method), reusing the windowed backfill.
-   *Source: [ADR 0021](docs/adr/0021-bounded-windowed-reads.md), Consequences.*
-2. **Consistent string ordering.** The query evaluator compares strings with
+1. **Consistent string ordering.** The query evaluator compares strings with
    `localeCompare`, `sort()` with code-unit order (`<`). Range queries and
    sorts on the same strings can disagree, and the `_id` range planner must
    restrict itself to lowercase hex operands because of it. Pick one order
    (code-unit, the one indexes can use) and apply it everywhere; this is a
    behaviour change for non-ASCII and mixed-case range queries.
    *Source: [ADR 0022](docs/adr/0022-id-ordered-view-and-id-pagination.md), Consequences.*
-3. **Index memory footprint.** Measured on geo.pdb: 1.3GB of heap for 828K
+2. **Index memory footprint.** Measured on geo.pdb: 1.3GB of heap for 828K
    documents with 5 indexes (~1.6KB per document). Leads: per-index memory in
    `stats()`, interning repeated key strings, sharing keys between `values` and
    `keysById`, a lighter structure than `Map<key, Map<id, candidate>>` for
    single-document buckets. *Source: genealogy bug report (Nov 2026), §4.4.*
-4. **Index-provided order for `sort()` on number-indexed fields** — proposed.
+3. **Index-provided order for `sort()` on number-indexed fields** — proposed.
    `sort({ field }).limit(k)` would read about `k` documents instead of every
    candidate, with results identical to the eager sort.
    *[ADR 0023](docs/adr/0023-index-provided-sort-order.md).*
-5. **Persisted index snapshots.** Removes the decode of every live document of
+4. **Persisted index snapshots.** Removes the decode of every live document of
    indexed collections at `open()` (7.3s of the 11s open on the 1.1GB
    benchmark file). *Source: [ADR 0003](docs/adr/0003-replay-based-startup.md).*
-6. **Cheaper replay.** What remains of the replay pass is I/O and the copy of
+5. **Cheaper replay.** What remains of the replay pass is I/O and the copy of
    every payload by `readOperationFromBuffer` (identity decoding needs only the
    first 16 bytes). *Source: [ADR 0021](docs/adr/0021-bounded-windowed-reads.md), Measurements.*
-7. **Sorted `_id` view tuning**, driven by benchmarks and real use: a single
+6. **Sorted `_id` view tuning**, driven by benchmarks and real use: a single
    filtering pass for batch deletes (`deleteMany`) instead of one `splice` per
    document, or tombstones; a chunked copy-on-write structure if clones after
    writes show up in profiles. *Source: [ADR 0022](docs/adr/0022-id-ordered-view-and-id-pagination.md).*
-8. **`$or` / `$nor` index support** (union of per-branch candidates) and
+7. **`$or` / `$nor` index support** (union of per-branch candidates) and
    **index intersection** for multi-field `$and`.
    *Source: [ADR 0006](docs/adr/0006-secondary-indexing-strategy.md).*
-9. **Cache-aware read windows**: plan windows over the candidates missing from
+8. **Cache-aware read windows**: plan windows over the candidates missing from
    the document cache only. *Source: [cache.md](docs/cache.md).*
-10. **Automatic / background compaction.**
+9. **Automatic / background compaction.**
     *Source: [ADR 0009](docs/adr/0009-in-place-forward-pass-compaction.md), [compact.md](docs/compact.md).*
-11. **Cursor tracking during `compact()`**: today callers must make sure no
+10. **Cursor tracking during `compact()`**: today callers must make sure no
     cursor is alive when compaction runs. *Source: [compact.md](docs/compact.md).*
-12. **Mid-log corruption policy and repair mode** (a CRC mismatch on a record
+11. **Mid-log corruption policy and repair mode** (a CRC mismatch on a record
     that is not the last one still fails `open()`).
     *Source: [storage.md](docs/storage.md), [ADR 0019](docs/adr/0019-torn-tail-recovery-on-open.md).*
-13. **Lock: PID reuse.** A lock left by a crashed process is reclaimed when its
+12. **Lock: PID reuse.** A lock left by a crashed process is reclaimed when its
     PID is dead on the same host, but stays blocking if the PID has been reused
     by another live process. Recording the process start time (or boot id) in
     the lock would tell the two apart. *Source: genealogy bug report (Nov 2026), §3;

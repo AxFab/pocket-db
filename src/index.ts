@@ -18,7 +18,11 @@ export type {
   OpenOptions,
   ReplaceOneResult,
   StorageStatsCore,
-  UpdateResult
+  UpdateResult,
+  CollectionVerifyResult,
+  VerifyIssue,
+  VerifyOptions,
+  VerifyResult
 } from "./api/types.js";
 export type { SortDirection } from "./search/sort.js";
 export type { Query } from "./search/types.js";

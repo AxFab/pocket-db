@@ -25,7 +25,25 @@ import { decodeCreateIndexPayload, decodeDropIndexPayload } from "../storage/ind
 import { decodeDropCollectionPayload } from "../storage/collection-operation.js";
 import type { OperationRecord } from "../storage/operation-record.js";
 import { PocketCollection } from "./collection.js";
-import type { Collection, Database, DatabaseStats, StorageStatsCore } from "./types.js";
+import type {
+  Collection,
+  CollectionVerifyResult,
+  Database,
+  DatabaseStats,
+  StorageStatsCore,
+  VerifyIssue,
+  VerifyOptions,
+  VerifyResult
+} from "./types.js";
+
+/** Default {@link VerifyOptions.maxErrors}. */
+export const DEFAULT_VERIFY_MAX_ERRORS = 100;
+
+/** Options of the `PocketDatabase` constructor, taken from `OpenOptions`. */
+export interface DatabaseOpenOptions {
+  /** See `OpenOptions.verify`. */
+  verify?: boolean;
+}
 
 export class PocketDatabase implements Database {
   private readonly collectionsByName = new Map<string, PocketCollection>();
@@ -35,9 +53,14 @@ export class PocketDatabase implements Database {
   constructor(
     private readonly storage: FileStorage,
     private readonly lock: FileLock | undefined,
-    private readonly encoder: DocumentEncoder
+    private readonly encoder: DocumentEncoder,
+    options: DatabaseOpenOptions = {}
   ) {
     this.loadCollections();
+
+    if (options.verify) {
+      this.verifyUnindexedCollectionsOrThrow();
+    }
 
     if (this.storage.recovered) {
       // A previous process crashed mid-append: the trailing record was
@@ -88,6 +111,74 @@ export class PocketDatabase implements Database {
       liveBytes: global.liveBytes,
       deadBytes: global.deadBytes
     };
+  }
+
+  verify(options: VerifyOptions = {}): VerifyResult {
+    const maxErrors = options.maxErrors ?? DEFAULT_VERIFY_MAX_ERRORS;
+
+    if (!Number.isInteger(maxErrors) || maxErrors < 0) {
+      throw new Error("verify: maxErrors must be a non-negative integer.");
+    }
+
+    const names = options.collections ?? Array.from(this.collectionsByName.keys());
+    const targets = names.map((name) => {
+      const collection = this.collectionsByName.get(name);
+
+      if (!collection) {
+        throw new Error(`verify: unknown collection "${name}".`);
+      }
+
+      return collection;
+    });
+
+    const errors: VerifyIssue[] = [];
+    const collections: CollectionVerifyResult[] = [];
+    let documentCount = 0;
+    let errorCount = 0;
+
+    for (const collection of targets) {
+      let collectionErrors = 0;
+      const checked = collection.verifyLiveDocuments((id, offset, message) => {
+        collectionErrors += 1;
+
+        if (errors.length < maxErrors) {
+          errors.push({ collection: collection.name, id, offset, message });
+        }
+      });
+
+      collections.push({ name: collection.name, documentCount: checked, errorCount: collectionErrors });
+      documentCount += checked;
+      errorCount += collectionErrors;
+    }
+
+    return {
+      ok: errorCount === 0,
+      documentCount,
+      errorCount,
+      errors,
+      truncated: errorCount > errors.length,
+      collections
+    };
+  }
+
+  /**
+   * `verify` open option: decodes the live documents of every collection
+   * without indexes (indexed ones were just decoded by the index backfill) and
+   * throws on the first invalid one, which fails `open()`.
+   */
+  private verifyUnindexedCollectionsOrThrow(): void {
+    for (const collection of this.collectionsById.values()) {
+      if (collection.hasIndexes()) {
+        continue;
+      }
+
+      collection.verifyLiveDocuments((id, offset, message) => {
+        throw new Error(
+          `pocket-db: cannot open "${this.storage.path}": document "${id}" of collection ` +
+          `"${collection.name}" (offset ${offset}) is invalid: ${message}`
+        );
+      });
+    }
   }
 
   collection(name: string): Collection {

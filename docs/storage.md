@@ -161,7 +161,9 @@ live documents once, in file order through bounded windows (at most
 `unique` indexes are then checked for duplicates (a conflict fails `open()`).
 See [ADR 0021](adr/0021-bounded-windowed-reads.md). Consequence: a document
 body that fails to decode is detected at `open()` only in an indexed
-collection; the record CRC is always checked.
+collection; the record CRC is always checked. The `verify` open option
+restores a full check at `open()`, and `db.verify()` checks on demand (see
+[ADR 0024](adr/0024-document-verification.md)).
 
 Persisted index snapshots that allow skipping the rebuild on open are planned
 for V2.

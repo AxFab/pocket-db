@@ -812,6 +812,63 @@ export class PocketCollection implements Collection {
     }, "Invalid index rebuild candidate: expected a put document operation.");
   }
 
+  /** `true` when the collection has at least one secondary index. */
+  hasIndexes(): boolean {
+    return this.indexManager.definitions.length > 0;
+  }
+
+  /**
+   * Reads and decodes every live document (file order, bounded windows) and
+   * reports each one that fails: unreadable record (CRC), not a `put1`, body
+   * the encoder cannot decode, or a decoded document whose `_id` or collection
+   * does not match the record. Never throws for a bad document; `report` may
+   * throw to stop early (the `verify` open option does).
+   *
+   * @param report Called with the document id, its record offset and a message.
+   * @returns The number of live documents checked.
+   */
+  verifyLiveDocuments(report: (id: string, offset: number, message: string) => void): number {
+    const candidates = sortCandidatesByOffset(this.primaryIndex.snapshot());
+
+    if (candidates.length === 0) {
+      return 0;
+    }
+
+    const reader = this.storage.createRecordReader(candidates.map((candidate) => candidate.offset));
+    const collectionIdHex = this.id.toString("hex");
+
+    for (let index = 0; index < candidates.length; index += 1) {
+      const candidate = candidates[index];
+      let message: string | null = null;
+
+      try {
+        const operation = reader.read(index);
+
+        if (!operation.identifier.equals(PUT_DOCUMENT_OPERATION)) {
+          message = `record is not a put document operation ("${operation.identifier.toString("latin1")}")`;
+        } else {
+          const decoded = decodePutDocumentPayload(operation.payload, this.encoder);
+
+          if (decoded.collectionId.toString("hex") !== collectionIdHex) {
+            message = "record belongs to another collection";
+          } else if (decoded.documentIdHex !== candidate.id) {
+            message = `record id "${decoded.documentIdHex}" does not match the primary index`;
+          } else if (decoded.document._id !== candidate.id) {
+            message = `document _id ${JSON.stringify(decoded.document._id)} does not match the record id`;
+          }
+        }
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+
+      if (message !== null) {
+        report(candidate.id, candidate.offset, message);
+      }
+    }
+
+    return candidates.length;
+  }
+
   /**
    * Calls `visit` once for every live document of the collection, decoded,
    * with its `{ id, offset }` candidate.

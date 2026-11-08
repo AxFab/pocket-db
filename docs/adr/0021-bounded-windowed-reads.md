@@ -239,10 +239,9 @@ approaches it once this ADR is implemented.
   collection has no index. The record CRC still is, so on-disk corruption is
   still caught at open. A document that passes its CRC but fails to decode
   (encoder bug) surfaces when it is first read instead. In an indexed
-  collection it still fails `open()`, from the backfill. Planned mitigation
-  (not implemented): an explicit verification pass that decodes the live
-  documents of collections without indexes (an open option or a `verify()`
-  method), reusing the same windowed backfill routine.
+  collection it still fails `open()`, from the backfill. Mitigation:
+  `db.verify()` and the `verify` open option
+  ([ADR 0024](0024-document-verification.md)).
 - **Behaviour change: result order of unsorted `find()`.** Code that relied on
   insertion order must add `sort()`. Match-all `skip()`/`limit()` pagination
   stays stable under updates (pages are snapshot slices); filtered pagination

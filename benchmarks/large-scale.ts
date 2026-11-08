@@ -452,6 +452,18 @@ function benchmarkDataset(path: string, options: { measureIndexRebuild: boolean 
     `documents: ${fmtNum(dbStats.documentCount)} across ${dbStats.collectionCount} collections`
   ]);
 
+  // --- db.verify() : decode every live document ----------------------------
+  // On-demand integrity check (ADR 0024): reads every live document in file
+  // order through bounded windows and decodes it. Comparable to a full scan of
+  // every collection, without keeping the documents.
+  const { result: verifyResult, ms: verifyMs } = timeMs(() => db!.verify());
+
+  section("db.verify() — decode every live document", [
+    `time: ${fmtMs(verifyMs)}`,
+    `${fmtNum(verifyResult.documentCount)} documents checked, ${fmtNum(verifyResult.errorCount)} invalid`,
+    ...verifyResult.collections.map((c) => `${c.name}: ${fmtNum(c.documentCount)} documents, ${fmtNum(c.errorCount)} invalid`)
+  ]);
+
   // --- eager sort ------------------------------------------------------------
   // sort() always reads every matching candidate into memory before returning
   // the first result (no sorted index). Running it against the *largest*

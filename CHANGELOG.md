@@ -24,6 +24,12 @@ order** (see *Changed*).
   returns the latest documents without reading the others. On a 593K-document collection:
   40 pages of 250 in 57ms (146ms with `skip`), the 10 latest documents in 0.2ms. See
   [ADR 0022](docs/adr/0022-id-ordered-view-and-id-pagination.md).
+- **`db.verify()` and the `verify` open option.** `verify()` decodes every live document
+  (bounded reads, superseded versions skipped) and returns a report of the invalid ones
+  (collection, id, offset, reason) without throwing; `open({ verify: true })` fails on the
+  first invalid document of a collection without indexes, restoring the check replay no
+  longer does. On a 1.1GB file (1.16M documents), `verify()` takes 6.7s. See
+  [ADR 0024](docs/adr/0024-document-verification.md).
 - **`maxReadBytes` open option** (default 8MiB): upper bound of every read from the
   database file — replay at `open()`, query scans, index builds. Peak read memory is
   about this value plus the largest document, whatever the size of the database. See

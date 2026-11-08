@@ -58,6 +58,68 @@ export interface OpenOptions {
    * See [ADR 0021](../../docs/adr/0021-bounded-windowed-reads.md).
    */
   maxReadBytes?: number;
+
+  /**
+   * Decode, at `open()`, every live document of the collections that have no
+   * index, and fail the open on the first one that cannot be decoded
+   * (default `false`).
+   *
+   * `open()` checks the CRC of every record, and decodes the live documents of
+   * indexed collections to build their indexes, but does not decode documents
+   * of unindexed collections: a malformed document body there is otherwise
+   * detected only when it is read. This option restores a full check at the
+   * cost of one decode per live document. See {@link Database.verify} for an
+   * on-demand check that returns a report, and
+   * [ADR 0024](../../docs/adr/0024-document-verification.md).
+   */
+  verify?: boolean;
+}
+
+/** Options of {@link Database.verify}. */
+export interface VerifyOptions {
+  /** Collections to check (default: all). An unknown name throws. */
+  collections?: string[];
+  /**
+   * Maximum number of issues listed in {@link VerifyResult.errors}
+   * (default 100). Every issue is still counted in `errorCount`.
+   */
+  maxErrors?: number;
+}
+
+/** A document that failed verification. */
+export interface VerifyIssue {
+  /** Collection name. */
+  collection: string;
+  /** Document id (hex). */
+  id: string;
+  /** File offset of the document's live record. */
+  offset: number;
+  /** What failed: CRC, record type, decoding, or identity mismatch. */
+  message: string;
+}
+
+/** Per-collection part of a {@link VerifyResult}. */
+export interface CollectionVerifyResult {
+  name: string;
+  /** Live documents checked. */
+  documentCount: number;
+  /** Documents that failed verification. */
+  errorCount: number;
+}
+
+/** Result of {@link Database.verify}. */
+export interface VerifyResult {
+  /** `true` when no document failed. */
+  ok: boolean;
+  /** Live documents checked, all collections together. */
+  documentCount: number;
+  /** Documents that failed, all collections together. */
+  errorCount: number;
+  /** The first `maxErrors` issues, in collection then file order. */
+  errors: VerifyIssue[];
+  /** `true` when `errorCount` exceeds the number of listed `errors`. */
+  truncated: boolean;
+  collections: CollectionVerifyResult[];
 }
 
 /**
@@ -135,6 +197,20 @@ export interface Database {
    * an occasional introspection call, not a hot path.
    */
   stats(): DatabaseStats;
+
+  /**
+   * Checks that every live document of the selected collections (all by
+   * default) can be read and decoded: valid record CRC, `put1` record, a body
+   * the encoder can decode, and a decoded `_id` / collection matching the
+   * record. Documents are read in file order through bounded windows
+   * (`maxReadBytes`); superseded versions are not read.
+   *
+   * Never throws for a bad document: failures are returned in the report.
+   * Throws only for an unknown collection name or an invalid `maxErrors`.
+   * Cost: one read and decode of every live document checked. See
+   * [ADR 0024](../../docs/adr/0024-document-verification.md).
+   */
+  verify(options?: VerifyOptions): VerifyResult;
 
   /**
    * Rewrites the database file in a single forward pass, discarding dead

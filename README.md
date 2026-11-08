@@ -163,6 +163,10 @@ Selects the document encoding format when **creating a new database file**. Open
 
 Upper bound, in bytes, of a single read from the database file (default 8MiB). Replay at `open()`, query scans and index builds read the file in windows of at most this size: peak read memory stays around this value plus the largest document, whatever the size of the database. Query windows start at 64KiB and double up to this bound, so a query that stops early (`findOne()`) reads little. Lower it on memory-constrained hosts, raise it on slow-seek storage. See [ADR 0021](docs/adr/0021-bounded-windowed-reads.md).
 
+#### `verify`
+
+When `true`, `open()` decodes every live document of the collections that have no index and fails on the first one that cannot be decoded (default `false`). `open()` always checks record CRCs and decodes the live documents of indexed collections (to build their indexes), but not those of unindexed collections. See `db.verify()` below for an on-demand check that returns a report.
+
 ### Database
 
 ```ts
@@ -170,6 +174,7 @@ db.collection(name: string): Collection
 db.getCollections(): string[]              // names of all registered collections
 db.existsCollection(name: string): boolean
 db.compact(): void                         // reclaim space from dead records
+db.verify(options?): VerifyResult          // decode every live document, report invalid ones
 db.close(): void
 ```
 
