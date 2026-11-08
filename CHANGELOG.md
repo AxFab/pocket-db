@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+See [ROADMAP.md](ROADMAP.md) for planned features.
+
+## [0.2.1] — 2026-11-08
+
 Upgrading from 0.2.0: database files are unchanged. One behaviour change to check
 before upgrading: **`find()` without `sort()` no longer returns documents in insertion
 order** (see *Changed*).
@@ -48,7 +52,7 @@ order** (see *Changed*).
   collection with indexes then reads its live documents once and feeds all its indexes,
   instead of re-reading and decoding the whole collection for every index created after
   its documents. On a 1.1GB file with 3 such indexes, `open()` went from 24s to 19s
-  (from 11s with the CRC change below). A document whose body cannot be decoded (the
+  (11s with the CRC change below). A document whose body cannot be decoded (the
   record CRC is still checked) now fails `open()` only in an indexed collection; elsewhere
   it fails when it is read. `createIndex()` on a populated collection now feeds only the
   new index.
@@ -58,6 +62,15 @@ order** (see *Changed*).
 
 ### Fixed
 
+- **Reads of 2GiB or more no longer throw `RangeError [ERR_OUT_OF_RANGE]`.**
+  `fs.readSync` rejects a `length` of 2^31 bytes or more in a single call, and the
+  internal `readExact` helper requested the whole range at once. Any bulk read
+  spanning 2GiB or more of the log crashed: `find()` without `limit` (with 2 or
+  more candidates), `count()` with a query, `sort()`, `compact()`, and `open()`
+  when replaying an index created after its collection's documents (the database
+  could not be opened at all). Each `readSync` call is now capped at 512MiB
+  (`MAX_READ_CHUNK_BYTES`). Combined with the windowed reads below, no read is
+  sized by the data anymore.
 - **A failed `open()` no longer leaks the file descriptor.** When opening threw after the
   file was opened (corrupt record, unique conflict found while building indexes), the
   lock was released but the descriptor stayed open.
@@ -73,16 +86,6 @@ order** (see *Changed*).
   [ADR 0016](docs/adr/0016-bounded-candidate-range-read.md) and
   [ADR 0018](docs/adr/0018-lazy-bulk-read-by-limit.md); see
   [ADR 0021](docs/adr/0021-bounded-windowed-reads.md).
-
-- **Reads of 2GiB or more no longer throw `RangeError [ERR_OUT_OF_RANGE]`.**
-  `fs.readSync` rejects a `length` of 2^31 bytes or more in a single call, and the
-  internal `readExact` helper requested the whole range at once. Any bulk read
-  spanning 2GiB or more of the log crashed: `find()` without `limit` (with 2 or
-  more candidates), `count()` with a query, `sort()`, `compact()`, and `open()`
-  when replaying an index created after its collection's documents (the database
-  could not be opened at all). Each `readSync` call is now capped at 512MiB
-  (`MAX_READ_CHUNK_BYTES`). This fixes the crash only: those reads still allocate
-  a buffer as large as the range they cover, so memory use is unchanged.
 
 ## [0.2.0] — 2026-10-03
 
@@ -461,9 +464,3 @@ document store in a Node.js application.
 - `NumberIndex`: equality, `$in`, and range (`$gt`, `$gte`, `$lt`, `$lte`) lookups on numeric fields via a maintained sorted array.
 - Index definitions are persisted to the log and rebuilt from it on every open.
 - Query planner picks the most selective available index per query; disjunctive queries (`$or`, `$nor`) fall back to a full collection scan.
-
----
-
-## [Unreleased]
-
-See [ROADMAP.md](ROADMAP.md) for planned V2 and V3 features.

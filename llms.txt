@@ -74,7 +74,18 @@ persisted except the log itself. Batch operations (`insertMany`,
 crash mid-batch discards the whole partial batch on replay, not part of it.
 Documents can be stored as JSON, BSON, or AMF3 (chosen per file at
 creation). An optional, off-by-default, byte-bounded LRU cache can keep hot
-documents parsed in memory for faster repeated reads. Full architectural
+documents parsed in memory for faster repeated reads.
+
+Large files (multi-GB) are a supported case: every multi-record read
+(replay at `open()`, query scans, index builds) goes through windows bounded
+by the `maxReadBytes` open option (8MiB by default), so peak read memory does
+not grow with the file. `open()` decodes no document during replay and builds
+all indexes of a collection in a single pass; `db.verify()` (or
+`open({ verify: true })`) decodes every live document to check integrity on
+demand. Without `sort()` the order of `find()` results is unspecified; walk a
+collection with keyset pagination on `_id`
+(`find({ _id: { $gt: last } }).sort({ _id: 1 }).limit(n)`), served by the
+primary index. Full architectural
 rationale for every one of these choices is recorded as ADRs (Architecture
 Decision Records) — see the docs list below.
 
