@@ -1,66 +1,149 @@
 # Roadmap
 
-## V0 : append-only persistance.
+Where pocket-db stands and what comes next. Design decisions live in
+[docs/adr](docs/adr/README.md); index ideas are discussed in more depth in
+[docs/index-roadmap.md](docs/index-roadmap.md). Each open item links to the
+document that describes it.
 
-- collections ; OK
-- JSON documents ; OK
-- _id automatic ; OK
-- insert/find by id ; OK
-- insertOne, insertMany ; OK
-- full scan ; OK
-- robust record format (crc) ; OK
-- testing partial crash ; OK
+Status keys: **done**, **next** (planned for the coming releases), **proposed**
+(an ADR exists, not accepted yet), **idea** (not designed yet), **rejected**.
 
-## V1 : real and usable little database.
+## Done
 
-- findOne({ field: value }) ; OK
-- findOne, find, limit ; OK
-- updateOne with $set, $unset... ; OK
-- deleteOne, deleteMany ; OK
-- simple index ; OK
-- update/delete ; OK
-- manual compaction ; OK
-- TypeScript API cleanup ; OK
-- benchmarks ; OK
-- find with limited sort ; OK
+### V0 — append-only persistence
 
-## V2 : performance and robustness.
+Collections, JSON documents, automatic `_id`, `insertOne`/`insertMany`,
+find by id, full scan, CRC-protected record format, partial-crash tests.
 
-- durability mode strict/relaxed ; OK
-- automatic compaction ;
-- uniq index ; OK
-- multikey (array) index ; OK
-- partial index ; OK
-- query planner improvment ;
-- persisted index ;
-- reading snapshots ;
-- batching ;
-- scan streaming ;
+### V1 — a small, usable database
 
-## V3 : advanced features.
+`find`/`findOne` with queries, `limit`, `skip`, `sort` (up to 4 fields),
+`updateOne`/`updateMany` with MongoDB update operators, `deleteOne`/`deleteMany`,
+`replaceOne`, secondary indexes (string, number), manual `compact()`, typed API,
+benchmarks against SQLite, LokiJS, lowdb and a JSON file.
 
-- composed index ;
-- light transactions ;
-- compression ;
-- lock multi-process ;
-- native engine optionnel ;
+### 0.1.x – 0.2.0
 
-## additional
+- Durability modes `strict` / `relaxed`.
+- Unique, multikey (array) and partial indexes ([ADR 0020](docs/adr/0020-multikey-and-partial-indexes.md)).
+- `distinct()`, `stats()`, `getIndexes()` / `existsIndex()`, `getCollections()` / `existsCollection()`.
+- Optional hot-document cache ([ADR 0008](docs/adr/0008-optional-document-cache.md)).
+- BSON and AMF3 serialization (tried for faster parsing; kept as options).
+- Streaming replay with a bounded window ([ADR 0017](docs/adr/0017-streaming-replay-buffer.md)).
+- Torn-tail recovery on open ([ADR 0019](docs/adr/0019-torn-tail-recovery-on-open.md)).
+- `pid:hostname` lock with stale-lock detection ([ADR 0010](docs/adr/0010-single-process-file-lock.md)).
 
-- on Collection distinct(field, query) ; OK
-- hideIndex(name)  getIndex() ;
-- stats() ; OK
-- binary serialization for faster parsing ; TRIED
-- read file using page cache ;
+### 0.2.1 — large databases (3GB+)
 
-## Update operator
+- Reads of 2GiB or more no longer throw (`readExact` chunked per syscall).
+- Every multi-record read goes through bounded, growing windows in file order;
+  `maxReadBytes` open option ([ADR 0021](docs/adr/0021-bounded-windowed-reads.md),
+  superseding ADR 0016 and 0018).
+- Index contents built in one pass at the end of replay; replay decodes no
+  document ([ADR 0021](docs/adr/0021-bounded-windowed-reads.md), decision 3).
+- Native CRC-32 (`zlib.crc32`) when available.
+- `_id` ranges and `sort({ _id })` served by a sorted view of the primary
+  index; keyset pagination `find({ _id: { $gt: last } }).sort({ _id: 1 }).limit(n)`
+  ([ADR 0022](docs/adr/0022-id-ordered-view-and-id-pagination.md)).
+- Unsorted `find()` order documented as unspecified.
 
-https://www.mongodb.com/docs/manual/reference/mql/update/#std-label-update-operators
+## Next (V2) — performance and robustness
 
-## Sorting
+Roughly in priority order.
 
-https://www.mongodb.com/docs/manual/reference/method/cursor.sort/
+1. **Verification pass for collections without indexes.** Since replay no
+   longer decodes documents, a document body that fails to decode (record CRC
+   valid) is only detected at `open()` in an indexed collection. Add an
+   explicit check that decodes the live documents of the other collections
+   (open option or `verify()` method), reusing the windowed backfill.
+   *Source: [ADR 0021](docs/adr/0021-bounded-windowed-reads.md), Consequences.*
+2. **Consistent string ordering.** The query evaluator compares strings with
+   `localeCompare`, `sort()` with code-unit order (`<`). Range queries and
+   sorts on the same strings can disagree, and the `_id` range planner must
+   restrict itself to lowercase hex operands because of it. Pick one order
+   (code-unit, the one indexes can use) and apply it everywhere; this is a
+   behaviour change for non-ASCII and mixed-case range queries.
+   *Source: [ADR 0022](docs/adr/0022-id-ordered-view-and-id-pagination.md), Consequences.*
+3. **Index memory footprint.** Measured on geo.pdb: 1.3GB of heap for 828K
+   documents with 5 indexes (~1.6KB per document). Leads: per-index memory in
+   `stats()`, interning repeated key strings, sharing keys between `values` and
+   `keysById`, a lighter structure than `Map<key, Map<id, candidate>>` for
+   single-document buckets. *Source: genealogy bug report (Nov 2026), §4.4.*
+4. **Index-provided order for `sort()` on number-indexed fields** — proposed.
+   `sort({ field }).limit(k)` would read about `k` documents instead of every
+   candidate, with results identical to the eager sort.
+   *[ADR 0023](docs/adr/0023-index-provided-sort-order.md).*
+5. **Persisted index snapshots.** Removes the decode of every live document of
+   indexed collections at `open()` (7.3s of the 11s open on the 1.1GB
+   benchmark file). *Source: [ADR 0003](docs/adr/0003-replay-based-startup.md).*
+6. **Cheaper replay.** What remains of the replay pass is I/O and the copy of
+   every payload by `readOperationFromBuffer` (identity decoding needs only the
+   first 16 bytes). *Source: [ADR 0021](docs/adr/0021-bounded-windowed-reads.md), Measurements.*
+7. **Sorted `_id` view tuning**, driven by benchmarks and real use: a single
+   filtering pass for batch deletes (`deleteMany`) instead of one `splice` per
+   document, or tombstones; a chunked copy-on-write structure if clones after
+   writes show up in profiles. *Source: [ADR 0022](docs/adr/0022-id-ordered-view-and-id-pagination.md).*
+8. **`$or` / `$nor` index support** (union of per-branch candidates) and
+   **index intersection** for multi-field `$and`.
+   *Source: [ADR 0006](docs/adr/0006-secondary-indexing-strategy.md).*
+9. **Cache-aware read windows**: plan windows over the candidates missing from
+   the document cache only. *Source: [cache.md](docs/cache.md).*
+10. **Automatic / background compaction.**
+    *Source: [ADR 0009](docs/adr/0009-in-place-forward-pass-compaction.md), [compact.md](docs/compact.md).*
+11. **Cursor tracking during `compact()`**: today callers must make sure no
+    cursor is alive when compaction runs. *Source: [compact.md](docs/compact.md).*
+12. **Mid-log corruption policy and repair mode** (a CRC mismatch on a record
+    that is not the last one still fails `open()`).
+    *Source: [storage.md](docs/storage.md), [ADR 0019](docs/adr/0019-torn-tail-recovery-on-open.md).*
+13. **Lock: PID reuse.** A lock left by a crashed process is reclaimed when its
+    PID is dead on the same host, but stays blocking if the PID has been reused
+    by another live process. Recording the process start time (or boot id) in
+    the lock would tell the two apart. *Source: genealogy bug report (Nov 2026), §3;
+    [ADR 0010](docs/adr/0010-single-process-file-lock.md).*
 
-## Predicate clause
+## Proposed ADRs (not implemented)
 
-https://www.mongodb.com/docs/manual/reference/mql/query-predicates/
+| ADR | Subject |
+|---|---|
+| [0014](docs/adr/0014-clone-to-new-file.md) | `cloneToFile()`: write the live data set to a new file, separate from `compact()` (backup / restore) |
+| [0015](docs/adr/0015-lockfree-readonly-sessions.md) | Lock-free readonly sessions next to a single writer (sidecar generation counter) |
+| [0023](docs/adr/0023-index-provided-sort-order.md) | Serve `sort()` on a number-indexed field from the index order |
+
+## V3 — advanced features
+
+- Compound indexes, including compound `unique`
+  ([index-roadmap](docs/index-roadmap.md), Tier 2).
+- Projection / covering-fields cache for residual filtering
+  ([index-roadmap](docs/index-roadmap.md), Tier 2).
+- Lightweight transactions.
+- Compression.
+- Multi-process access beyond readonly sessions (see ADR 0015 first).
+- Optional native engine.
+
+## Ideas (not designed)
+
+- `hideIndex(name)` (keep an index maintained but ignored by the planner, to
+  test dropping it).
+- Write batching / group commit for `relaxed` durability.
+- TTL indexes; spatial (KD-tree) index for multi-range queries
+  ([index-roadmap](docs/index-roadmap.md), Tier 3).
+
+## Rejected
+
+- **Reading through `mmap` / the OS page cache directly**: needs a native
+  addon or an experimental API, and does not bound decode memory; bounded
+  windows solve the measured problem ([ADR 0017](docs/adr/0017-streaming-replay-buffer.md),
+  [ADR 0021](docs/adr/0021-bounded-windowed-reads.md)).
+- **Proprietary `after: _id` cursor option**: the MongoDB keyset idiom covers it
+  ([ADR 0022](docs/adr/0022-id-ordered-view-and-id-pagination.md)).
+- **Debug logging of reads above 64MB** (genealogy bug report, §4.3): no read
+  is sized by the data anymore, except a single record larger than
+  `maxReadBytes`.
+- Wildcard, hashed and text indexes, clustered collections
+  ([index-roadmap](docs/index-roadmap.md), "Considered and not recommended").
+
+## MongoDB reference
+
+- [Update operators](https://www.mongodb.com/docs/manual/reference/mql/update/#std-label-update-operators)
+- [`cursor.sort()`](https://www.mongodb.com/docs/manual/reference/method/cursor.sort/)
+- [Query predicates](https://www.mongodb.com/docs/manual/reference/mql/query-predicates/)

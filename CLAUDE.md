@@ -331,9 +331,9 @@ pocketDb("./data.pdb")
 - Benchmarks vs. SQLite (in-memory and file-backed), JSON file, lowdb, and LokiJS, plus a cache vs. no-cache `pocket-db` comparison
 - Large-scale, real-data benchmark (`benchmarks/large-scale.ts`, `npm run bench:large`) — read-only by default; `--rebuild-indexes` opt-in measures index rebuild cost against a copy
 
-**V2 planned:** persisted index snapshots, automatic compaction, read snapshots, streaming scan, improved query planner, `$or`/`$nor` index support (the operators themselves are already fully supported for query evaluation — see Query Compilation above — only index-assisted planning for disjunctive queries is still a full-scan fallback).
+**Next (V2), in priority order — see [ROADMAP.md](ROADMAP.md) for sources:** verification pass for collections without indexes (replay no longer decodes documents), consistent string ordering (evaluator `localeCompare` vs sort `<`), index memory footprint, index-provided order for number-indexed sorts (ADR 0023, proposed), persisted index snapshots, cheaper replay (no payload copy), sorted `_id` view tuning (batch deletes), `$or`/`$nor` index support and index intersection, cache-aware read windows, automatic compaction, cursor tracking during `compact()`, mid-log corruption policy, lock PID-reuse detection. Proposed ADRs not implemented: 0014 (`cloneToFile`), 0015 (lock-free readonly sessions), 0023.
 
-**V3 planned:** compound indexes, lightweight transactions, compression, optional native C engine.
+**V3 planned:** compound indexes, projection cache, lightweight transactions, compression, multi-process access, optional native C engine.
 
 ## Test Patterns
 
