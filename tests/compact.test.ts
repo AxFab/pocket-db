@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { pocketDb } from "../src/index.js";
-import { DELETE_DOCUMENT_OPERATION, FILE_HEADER_BYTES, HOLE_OPERATION, PUT_DOCUMENT_OPERATION, TRANSACTION_BEGIN_OPERATION } from "../src/storage/constants.js";
+import { CREATE_INDEX_OPERATION, DELETE_DOCUMENT_OPERATION, FILE_HEADER_BYTES, HOLE_OPERATION, PUT_DOCUMENT_OPERATION, TRANSACTION_BEGIN_OPERATION } from "../src/storage/constants.js";
 import { createObjectId, objectIdFromHex } from "../src/storage/document-id.js";
 import { encodeDeleteDocumentPayload, encodePutDocumentPayload } from "../src/storage/document-operation.js";
+import { encodeCreateIndexPayload } from "../src/storage/index-operation.js";
 import { jsonEncoder } from "../src/storage/encoding/json-encoder.js";
 import { FileStorage } from "../src/storage/file-storage.js";
 
@@ -319,6 +320,98 @@ describe("compact — collection and index drop", () => {
     const reopened = pocketDb({ path });
     const col = reopened.collection("users");
     assert.deepEqual(col.indexes, [{ field: "age", type: "number", unique: false }]);
+    reopened.close();
+  });
+
+  it("index dropped and recreated with another type survives compact and reopen", () => {
+    // Regression: compaction used to keep both idx1 records (number, then
+    // string) while discarding the dropi between them, so the next open
+    // replayed two conflicting definitions and threw.
+    const path = join(createTempDirectory(), "test.pdb");
+    const db = pocketDb({ path });
+    const users = db.collection("users");
+    users.insertOne({ name: "Ada", code: "a1" });
+    users.createIndex("code", { type: "number" });
+    users.dropIndex("code");
+    users.createIndex("code", { type: "string" });
+    db.compact();
+    db.close();
+
+    const reopened = pocketDb({ path });
+    const col = reopened.collection("users");
+    assert.deepEqual(col.indexes, [{ field: "code", type: "string", unique: false }]);
+    assert.equal(col.find({ code: "a1" }).toArray().length, 1);
+    reopened.close();
+  });
+
+  it("index dropped and recreated with another unique flag or partial filter survives compact and reopen", () => {
+    const path = join(createTempDirectory(), "test.pdb");
+    const db = pocketDb({ path });
+    const users = db.collection("users");
+    users.insertOne({ name: "Ada", age: 37, role: "admin" });
+    users.createIndex("age", { type: "number", unique: true });
+    users.dropIndex("age");
+    users.createIndex("age", { type: "number" });
+    users.createIndex("role", { type: "string" });
+    users.dropIndex("role");
+    users.createIndex("role", { type: "string", partialFilterExpression: { age: { $gte: 18 } } });
+    db.compact();
+    db.close();
+
+    const reopened = pocketDb({ path });
+    const col = reopened.collection("users");
+    assert.deepEqual(col.indexes, [
+      { field: "age", type: "number", unique: false },
+      { field: "role", type: "string", unique: false, partialFilterExpression: { age: { $gte: 18 } } }
+    ]);
+    reopened.close();
+  });
+
+  it("index dropped and recreated with the same definition survives compact and reopen", () => {
+    const path = join(createTempDirectory(), "test.pdb");
+    const db = pocketDb({ path });
+    const users = db.collection("users");
+    users.insertOne({ name: "Ada", age: 37 });
+    users.createIndex("age", { type: "number" });
+    users.dropIndex("age");
+    users.createIndex("age", { type: "number" });
+    db.compact();
+    db.close();
+
+    const reopened = pocketDb({ path });
+    const col = reopened.collection("users");
+    assert.deepEqual(col.indexes, [{ field: "age", type: "number", unique: false }]);
+    assert.equal(col.find({ age: 37 }).toArray().length, 1);
+    reopened.close();
+  });
+
+  it("a file compacted by older versions with conflicting idx1 records opens with the last definition", () => {
+    // Simulates the log left by compact() in pocket-db <= 0.2.1 after
+    // createIndex(number) + dropIndex + createIndex(string): both idx1
+    // records, no dropi between them.
+    const path = join(createTempDirectory(), "test.pdb");
+    const db = pocketDb({ path });
+    const users = db.collection("users");
+    users.insertOne({ name: "Ada", code: "a1" });
+    users.createIndex("code", { type: "number" });
+    const collectionId = Buffer.from((users as any).id);
+    db.close();
+
+    const storage = FileStorage.open(path);
+    storage.appendOperation(
+      CREATE_INDEX_OPERATION,
+      encodeCreateIndexPayload({ collectionId, field: "code", type: "string", unique: false })
+    );
+    storage.close();
+
+    const reopened = pocketDb({ path });
+    const col = reopened.collection("users");
+    assert.deepEqual(col.indexes, [{ field: "code", type: "string", unique: false }]);
+    assert.equal(col.find({ code: "a1" }).toArray().length, 1);
+
+    // The next compaction drops the stale idx1 record for good.
+    reopened.compact();
+    assert.equal(reopened.stats().operationCount, 3); // ncl1, put1, idx1 (string)
     reopened.close();
   });
 
