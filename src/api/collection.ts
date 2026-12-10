@@ -19,6 +19,7 @@ import { decodePutDocumentPayload, encodeDeleteDocumentPayload, encodePutDocumen
 import type { DocumentEncoder } from "../storage/encoding/document-encoder.js";
 import type { FileStorage } from "../storage/file-storage.js";
 import { encodeCreateIndexPayload, encodeDropIndexPayload } from "../storage/index-operation.js";
+import type { CreateIndexOperation } from "../storage/index-operation.js";
 import { encodeDropCollectionPayload } from "../storage/collection-operation.js";
 import { PocketCursor, sortCandidatesByOffset } from "./cursor.js";
 import { DocumentCache, type DocumentCacheStats } from "./document-cache.js";
@@ -562,6 +563,22 @@ export class PocketCollection implements Collection {
     partialFilterExpression?: Query
   ): void {
     assertIndexField(field);
+
+    if (
+      this.indexManager.hasIndex(field) &&
+      !this.indexManager.hasIndexDefinition(field, type, unique, partialFilterExpression)
+    ) {
+      // A later idx1 with a conflicting definition for a field that already
+      // has a live index. The normal write path never appends one (it throws
+      // before the append), so it can only come from a file compacted by
+      // pocket-db <= 0.2.1, which kept every idx1 of a dropped-and-recreated
+      // index but discarded the dropi between them. Replaying the discarded
+      // drop lets such a file open with the last definition, which is what
+      // the user had before compacting. Index contents are only built after
+      // replay (backfillIndexesAfterReplay), so nothing else needs undoing.
+      this.indexManager.removeIndex(field);
+    }
+
     this.indexManager.createIndex(field, type, unique, partialFilterExpression);
   }
 
@@ -619,6 +636,20 @@ export class PocketCollection implements Collection {
 
   hasIndex(field: string): boolean {
     return this.indexManager.hasIndex(field);
+  }
+
+  /**
+   * Whether the live index on `operation.field` was created with exactly the
+   * definition carried by this `idx1` record. See
+   * `IndexManager.hasIndexDefinition` (used by compaction and storage stats).
+   */
+  hasIndexDefinition(operation: CreateIndexOperation): boolean {
+    return this.indexManager.hasIndexDefinition(
+      operation.field,
+      operation.type,
+      operation.unique,
+      operation.partialFilterExpression as Query | undefined
+    );
   }
 
   refreshIndexesAfterCompaction(): void {
