@@ -263,7 +263,10 @@ export class PocketDatabase implements Database {
     if (id.equals(CREATE_INDEX_OPERATION)) {
       const indexOp = decodeCreateIndexPayload(operation.payload);
       const collection = this.collectionsById.get(indexOp.collectionId.toString("hex"));
-      return collection !== undefined && collection.hasIndex(indexOp.field);
+      // Keep only records matching the live definition: a field whose index
+      // was dropped and recreated differently has several idx1 records, and
+      // the dropi between them is discarded below (see hasIndexDefinition).
+      return collection !== undefined && collection.hasIndexDefinition(indexOp);
     }
 
     if (id.equals(PUT_DOCUMENT_OPERATION)) {

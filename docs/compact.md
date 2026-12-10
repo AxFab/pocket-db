@@ -12,7 +12,7 @@ freed space.
 | Operation | Kept? | Condition |
 |-----------|-------|-----------|
 | `ncl1` | yes | collection still exists in memory |
-| `idx1` | yes | index still exists on the collection |
+| `idx1` | yes | index still exists on the collection **with the same definition** (type, `unique`, partial filter): after a drop + recreate with another definition, only the `idx1` matching the live index is kept, since the `dropi` between them is discarded |
 | `put1` | yes | offset matches the primary index entry for that document id |
 | `del1` | no | always discarded — already applied during replay |
 | `dco1` | no | always discarded — already applied during replay |

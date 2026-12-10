@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See [ROADMAP.md](ROADMAP.md) for planned features.
 
+### Fixed
+
+- **`compact()` no longer makes a database unopenable after an index was dropped and
+  recreated with a different definition** (type, `unique` flag or partial filter).
+  Compaction kept both `idx1` records while discarding the `dropi` between them, so the
+  next open replayed two conflicting definitions and threw `Index already exists on …`.
+  Only the `idx1` record matching the live index is now kept. Files already compacted by
+  0.2.1 or earlier after such a sequence open again: on replay, a later `idx1` with a
+  conflicting definition replaces the earlier one (the last definition wins, as before
+  compaction), and the next `compact()` drops the stale record.
+
 ## [0.2.1] — 2026-11-08
 
 Upgrading from 0.2.0: database files are unchanged. One behaviour change to check
