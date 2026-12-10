@@ -2,7 +2,25 @@
 
 ## Status
 
-Proposed.
+Partially accepted. `cloneToFile()` is accepted and implemented (unreleased, after
+0.2.1); `compact({ backup })` is still proposed and not implemented: it changes the
+in-place compaction loop, so it is left for a separate change.
+
+Implementation notes, where `cloneToFile()` differs from the text below:
+
+- The clone is written to a temporary file next to the destination
+  (`.<name>.clone-<random>.tmp`), fsynced, closed, then renamed over the
+  destination (followed by a best-effort fsync of the directory). The
+  destination therefore never holds a partial clone, an `overwrite: true`
+  clone keeps the previous file until the new one is complete, and on error
+  the temporary file is removed.
+- Beyond `overwrite`, the destination is always refused when it is the source
+  file (same path, a symlink to it or a hard link to it) or when
+  `<destination>.lock` exists (a database currently opened by pocket-db).
+- It returns `{ path, sizeOnDisk, operationCount }` instead of `void`.
+- The header is written by `FileStorage.open()` with the source's
+  serialization format and the running build's format version, which is the
+  source's own version (the source could not be opened otherwise).
 
 ## Context
 

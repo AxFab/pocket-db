@@ -23,6 +23,9 @@
  * Usage:
  *   npm run bench:large                            # benchmarks/genealogy.pdb + genealogy2.pdb
  *   npm run bench:large -- --rebuild-indexes        # same, plus index rebuild timing (mutates)
+ *   npm run bench:large -- --clone                  # same, plus db.cloneToFile() timing (writes
+ *                                                   # a temporary copy of the live data to the OS
+ *                                                   # temp directory, removed afterwards)
  *   node --import tsx large-scale.ts <path>...      # explicit file(s), any location
  *
  * The two datasets this was built against are real genealogy exports
@@ -42,7 +45,8 @@
  * goes through windows bounded by `maxReadBytes`. The "Scattered indexed $in"
  * and "Full scan toArray()" cases below measure exactly that.
  */
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pocketDb } from "../src/index.js";
@@ -152,7 +156,7 @@ const PK_LOOKUP_ITERATIONS = 500;
 /** How many sample ids to pull per collection for the primary-key lookup case. */
 const PK_SAMPLE_SIZE = 200;
 
-function benchmarkDataset(path: string, options: { measureIndexRebuild: boolean }): void {
+function benchmarkDataset(path: string, options: { measureIndexRebuild: boolean; measureClone: boolean }): void {
   if (!existsSync(path)) {
     console.log(`\nSkipping ${path} (file not found).`);
     return;
@@ -452,6 +456,24 @@ function benchmarkDataset(path: string, options: { measureIndexRebuild: boolean 
     `documents: ${fmtNum(dbStats.documentCount)} across ${dbStats.collectionCount} collections`
   ]);
 
+  // --- db.cloneToFile() : compacted copy to a new file (opt-in) -------------
+  // ADR 0014: one forward read of the log (like stats()) plus one sequential
+  // write of the live records, then a single fsync. The source is not touched;
+  // the copy needs as much free disk as the live data, hence opt-in.
+  if (options.measureClone) {
+    const cloneDir = mkdtempSync(join(tmpdir(), "pocket-db-bench-clone-"));
+    try {
+      const { result: clone, ms: cloneMs } = timeMs(() => db!.cloneToFile(join(cloneDir, "clone.pdb")));
+      section("db.cloneToFile() — compacted copy to a new file", [
+        `time: ${fmtMs(cloneMs)}`,
+        `clone size: ${fmtBytes(clone.sizeOnDisk)} (${fmtNum(clone.operationCount)} records) from ${fmtBytes(dbStats.sizeOnDisk)} on disk`,
+        `throughput: ${fmtBytes(clone.sizeOnDisk / (cloneMs / 1000))}/s written`
+      ]);
+    } finally {
+      rmSync(cloneDir, { recursive: true, force: true });
+    }
+  }
+
   // --- db.verify() : decode every live document ----------------------------
   // On-demand integrity check (ADR 0024): reads every live document in file
   // order through bounded windows and decodes it. Comparable to a full scan of
@@ -498,6 +520,7 @@ function benchmarkDataset(path: string, options: { measureIndexRebuild: boolean 
 const benchDir = dirname(fileURLToPath(import.meta.url));
 const rawArgs = process.argv.slice(2);
 const measureIndexRebuild = rawArgs.includes("--rebuild-indexes");
+const measureClone = rawArgs.includes("--clone");
 const explicitPaths = rawArgs.filter((arg) => !arg.startsWith("--"));
 const paths = explicitPaths.length > 0
   ? explicitPaths.map((p) => resolve(p))
@@ -524,7 +547,7 @@ for (const path of paths) {
   // section() already writes the report after every case (see above), so
   // nothing extra is needed here for a crash mid-dataset to still leave a
   // report with everything computed so far.
-  benchmarkDataset(path, { measureIndexRebuild });
+  benchmarkDataset(path, { measureIndexRebuild, measureClone });
 }
 
 console.log(`\nFull report written to:\n  ${join(benchDir, "LARGE-SCALE-RESULTS.md")}`);

@@ -2,7 +2,11 @@
 
 ## Status
 
-Proposed.
+Proposed. One part is implemented (unreleased, after 0.2.1) because it is
+independent of the rest and benefits every caller: `readOperationAtOffset`
+reads payload and CRC in one call (see the last paragraph of Decision). The
+sidecar generation counter, lock-free readonly sessions and tailing are not
+implemented.
 
 ## Context
 
