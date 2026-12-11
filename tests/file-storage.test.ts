@@ -78,6 +78,38 @@ describe("FileStorage", () => {
     reopened.close();
   });
 
+  it("reads a record's payload and CRC in a single read after the header", () => {
+    // ADR 0015: header (8 bytes), then payload + CRC32 together.
+    const path = join(createTempDirectory(), "test.pdb");
+    const storage = FileStorage.open(path);
+    const payload = Buffer.alloc(1000, 7);
+    const offset = storage.appendOperation(Buffer.from("ins1", "utf8"), payload);
+    const emptyOffset = storage.appendOperation(Buffer.from("del1", "utf8"), Buffer.alloc(0));
+
+    const operation = storage.readOperationAtOffset(offset);
+    const empty = storage.readOperationAtOffset(emptyOffset);
+    storage.close();
+
+    assert.deepEqual(operation.payload, payload);
+    assert.equal(operation.byteLength, 8 + payload.byteLength + 4);
+    assert.equal(empty.payload.byteLength, 0);
+    assert.equal(empty.byteLength, 12);
+
+    // The returned buffers are independent copies (callers may keep them).
+    operation.payload[0] = 0;
+    assert.equal(payload[0], 7);
+  });
+
+  it("rejects a record whose payload or CRC is cut off by the end of the file", () => {
+    const path = join(createTempDirectory(), "test.pdb");
+    const storage = FileStorage.open(path);
+    const offset = storage.appendOperation(Buffer.from("ins1", "utf8"), Buffer.from("payload", "utf8"));
+    storage.truncateTo(storage.size - 2);
+
+    assert.throws(() => storage.readOperationAtOffset(offset), /unexpected end of file/);
+    storage.close();
+  });
+
   describe("readOperations (streaming replay)", () => {
     it("returns nothing for an empty log", () => {
       const path = join(createTempDirectory(), "test.pdb");

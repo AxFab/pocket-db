@@ -220,6 +220,40 @@ export class IndexManager {
     return this.indexesByField.has(field);
   }
 
+  /**
+   * Whether the live index on `field` has exactly this definition (same type,
+   * `unique` flag and partial filter, key order ignored).
+   *
+   * Used by compaction to decide which `idx1` records to keep: after
+   * `dropIndex(field)` + `createIndex(field, <other definition>)`, the log
+   * holds two `idx1` records for the same field. Compaction discards the
+   * `dropi` record in between, so keeping both `idx1` records would make the
+   * next replay create the field's index twice with conflicting definitions
+   * and fail to open the file. Keeping only records matching the live
+   * definition is safe: identical `idx1` records replay idempotently (see
+   * {@link createIndex}).
+   */
+  hasIndexDefinition(
+    field: string,
+    type: SecondaryIndexType,
+    unique: boolean,
+    partialFilterExpression?: Query
+  ): boolean {
+    const existing = this.indexesByField.get(field);
+
+    if (!existing) {
+      return false;
+    }
+
+    const definition = existing.definition;
+
+    return (
+      definition.type === type &&
+      definition.unique === unique &&
+      partialFiltersEqual(definition.partialFilterExpression, partialFilterExpression)
+    );
+  }
+
   clearAllIndexContents(): void {
     for (const index of this.indexesByField.values()) {
       index.clearContents();

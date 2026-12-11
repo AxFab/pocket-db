@@ -164,6 +164,15 @@ export class FileStorage {
     closeSync(this.fd);
   }
 
+  /**
+   * Flushes every byte written so far to stable storage (`fsync`), whatever
+   * the {@link DurabilityMode}. Used by `cloneToFile()`, which always makes
+   * the finished clone durable once, at the end.
+   */
+  sync(): void {
+    fsyncSync(this.fd);
+  }
+
   appendOperation(identifier: Buffer, payload: Buffer): number {
     const offset = this.currentOffset;
     const record = encodeOperationRecord({ identifier, payload });
@@ -178,22 +187,38 @@ export class FileStorage {
     return offset;
   }
 
+  /**
+   * Reads and validates the single record starting at `offset`.
+   *
+   * Two reads: the 8-byte header first (the payload length is only known once
+   * it is read), then payload and CRC32 together, since they are contiguous on
+   * disk (`[payload][crc32]`) — one syscall instead of two, straight into the
+   * buffer that already holds the header, so no `Buffer.concat` copy either.
+   * See [ADR 0015](../../docs/adr/0015-lockfree-readonly-sessions.md).
+   *
+   * @throws Error on a short read (end of file) or a CRC32 mismatch.
+   */
   readOperationAtOffset(offset: number): OperationRecord {
     const header = readExact(this.fd, OPERATION_HEADER_BYTES, offset);
     const payloadLength = header.readUInt32BE(OPERATION_IDENTIFIER_BYTES);
-    const payload = readExact(this.fd, payloadLength, offset + OPERATION_HEADER_BYTES);
-    const checksum = readExact(
+    const byteLength = OPERATION_HEADER_BYTES + payloadLength + OPERATION_CRC32_BYTES;
+    const record = Buffer.allocUnsafe(byteLength);
+
+    header.copy(record, 0);
+    readExactInto(
       this.fd,
-      OPERATION_CRC32_BYTES,
-      offset + OPERATION_HEADER_BYTES + payloadLength
+      record.subarray(OPERATION_HEADER_BYTES),
+      payloadLength + OPERATION_CRC32_BYTES,
+      offset + OPERATION_HEADER_BYTES
     );
 
-    const operation = decodeOperationRecord(Buffer.concat([header, payload]), checksum);
+    const checksumStart = OPERATION_HEADER_BYTES + payloadLength;
+    const operation = decodeOperationRecord(
+      record.subarray(0, checksumStart),
+      record.subarray(checksumStart)
+    );
 
-    return {
-      ...operation,
-      byteLength: OPERATION_HEADER_BYTES + payloadLength + OPERATION_CRC32_BYTES
-    };
+    return { ...operation, byteLength };
   }
 
   readRawBytes(offset: number, length: number): Buffer {

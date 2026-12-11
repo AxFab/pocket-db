@@ -18,6 +18,7 @@ npm run test:coverage # same, with Node's native coverage instrumentation
 npm run bench        # run the benchmark suite (separate "benchmarks" workspace)
 npm run bench:lock --workspace benchmarks  # file-lock micro-benchmark (acquire/reclaim/parse)
 npm run bench:index --workspace benchmarks # multikey/partial index benchmark (pocket-db only)
+npm run bench:clone --workspace benchmarks # cloneToFile vs. raw copy vs. compact, findOne by _id
 npm run lint         # eslint .
 ```
 
@@ -54,7 +55,7 @@ src/native/       ← reserved for future C backend (empty, interfaces only)
 2. encodes the record as `[4-byte identifier][4-byte payload length][N-byte payload][4-byte CRC32]`,
 3. writes it atomically (retry loop), advances `currentOffset` by `record.byteLength`, and returns the offset.
 
-Reading a document later means calling `readOperationAtOffset(offset)` — only the bytes for that one record are read from disk.
+Reading a document later means calling `readOperationAtOffset(offset)` — only the bytes for that one record are read from disk, in two reads: the 8-byte header, then payload + CRC32 together (contiguous on disk) into the same buffer (ADR 0015, implemented part).
 
 All reads go through the internal `readExact(fd, length, position)`, which loops over partial reads and caps each `readSync` call at `MAX_READ_CHUNK_BYTES` (512MiB): Node rejects a single `readSync` `length` of 2^31 bytes or more (`ERR_OUT_OF_RANGE`), even though the destination `Buffer` may be larger. The cap bounds syscall size, not memory: the buffer is still allocated at full length. `readExact` is exported only for `tests/read-exact.test.ts`.
 
@@ -316,6 +317,7 @@ pocketDb("./data.pdb")
 - `sort()` on cursor (up to 4 fields, ascending/descending, stable missing-value semantics)
 - `skip()` and `limit()` on cursor
 - Manual compaction (`db.compact()`)
+- Compacted copy to a new file (`db.cloneToFile(path, { overwrite? })`, ADR 0014): same `shouldKeepOperation` predicate as `compact()`, sequential `appendOperation` into a temporary file next to the destination, one `FileStorage.sync()`, then rename; refuses the source file (path/symlink/hard link) and a locked destination. Covered by `tests/clone.test.ts`; benchmarked by `benchmarks/clone.ts` (`bench:clone`) and `large-scale.ts --clone`
 - Single-process file lock (`.lock` file with `pid:hostname` + in-process registry + stale detection)
 - Bounded windowed reads (`WindowedRecordReader`) for multi-candidate scans and index rebuild/refresh — windows grow from 64KiB to `maxReadBytes` (open option, 8MiB), isolated records are read on their own; peak read memory independent of file size (see [ADR 0021](docs/adr/0021-bounded-windowed-reads.md), superseding ADR 0016 and 0018)
 - `skip()` match-all fast path — O(1) instead of O(skipCount) document reads when the residual query is match-all
@@ -332,7 +334,7 @@ pocketDb("./data.pdb")
 - Benchmarks vs. SQLite (in-memory and file-backed), JSON file, lowdb, and LokiJS, plus a cache vs. no-cache `pocket-db` comparison
 - Large-scale, real-data benchmark (`benchmarks/large-scale.ts`, `npm run bench:large`) — read-only by default; `--rebuild-indexes` opt-in measures index rebuild cost against a copy
 
-**Next (V2), in priority order — see [ROADMAP.md](ROADMAP.md) for sources:** consistent string ordering (evaluator `localeCompare` vs sort `<`), index memory footprint, index-provided order for number-indexed sorts (ADR 0023, proposed), persisted index snapshots, cheaper replay (no payload copy), sorted `_id` view tuning (batch deletes), `$or`/`$nor` index support and index intersection, cache-aware read windows, automatic compaction, cursor tracking during `compact()`, mid-log corruption policy, lock PID-reuse detection. Proposed ADRs not implemented: 0014 (`cloneToFile`), 0015 (lock-free readonly sessions), 0023.
+**Next (V2), in priority order — see [ROADMAP.md](ROADMAP.md) for sources:** consistent string ordering (evaluator `localeCompare` vs sort `<`), index memory footprint, index-provided order for number-indexed sorts (ADR 0023, proposed), persisted index snapshots, cheaper replay (no payload copy), sorted `_id` view tuning (batch deletes), `$or`/`$nor` index support and index intersection, cache-aware read windows, automatic compaction, cursor tracking during `compact()`, mid-log corruption policy, lock PID-reuse detection. Proposed ADRs not implemented: 0014's `compact({ backup })` (`cloneToFile()` is implemented), 0015 (lock-free readonly sessions; only the single-read `readOperationAtOffset` is implemented), 0023.
 
 **V3 planned:** compound indexes, projection cache, lightweight transactions, compression, multi-process access, optional native C engine.
 

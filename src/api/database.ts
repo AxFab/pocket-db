@@ -1,5 +1,7 @@
 import type { Query } from "../search/index.js";
 import { randomBytes } from "node:crypto";
+import { closeSync, existsSync, fsyncSync, openSync, realpathSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   decodeNewCollectionPayload,
   encodeNewCollectionPayload,
@@ -20,12 +22,14 @@ import {
 import { decodeDeleteDocumentPayload, decodePutDocumentIdentity } from "../storage/document-operation.js";
 import type { DocumentEncoder } from "../storage/encoding/document-encoder.js";
 import type { FileLock } from "../storage/file-lock.js";
-import type { FileStorage } from "../storage/file-storage.js";
+import { FileStorage } from "../storage/file-storage.js";
 import { decodeCreateIndexPayload, decodeDropIndexPayload } from "../storage/index-operation.js";
 import { decodeDropCollectionPayload } from "../storage/collection-operation.js";
 import type { OperationRecord } from "../storage/operation-record.js";
 import { PocketCollection } from "./collection.js";
 import type {
+  CloneOptions,
+  CloneResult,
   Collection,
   CollectionVerifyResult,
   Database,
@@ -238,9 +242,94 @@ export class PocketDatabase implements Database {
     }
   }
 
+  cloneToFile(destinationPath: string, options: CloneOptions = {}): CloneResult {
+    const destination = resolve(destinationPath);
+    this.assertCloneDestination(destination, options.overwrite ?? false);
+
+    // Written next to the destination (same directory, so the final rename is
+    // atomic on the same filesystem) under a unique name nobody else uses.
+    const temporaryPath = join(
+      dirname(destination),
+      `.${basename(destination)}.clone-${randomBytes(6).toString("hex")}.tmp`
+    );
+    // Same serialization format as the source: payloads are copied as-is,
+    // never decoded and re-encoded (ADR 0014, "No format conversion").
+    const target = FileStorage.open(temporaryPath, "relaxed", this.storage.serializationFormat);
+    let operationCount = 0;
+    let closed = false;
+
+    try {
+      for (const operation of this.storage.readOperations()) {
+        if (this.shouldKeepOperation(operation)) {
+          target.appendOperation(operation.identifier, operation.payload);
+          operationCount += 1;
+        }
+      }
+
+      // One fsync for the whole clone, independent of the source's durability:
+      // a clone is taken for backup/export, where the caller expects it to be
+      // on disk once this returns.
+      target.sync();
+      const sizeOnDisk = target.size;
+      target.close();
+      closed = true;
+
+      // Checked again right before the rename: the destination may have
+      // appeared while the clone was being written.
+      this.assertCloneDestination(destination, options.overwrite ?? false);
+      renameSync(temporaryPath, destination);
+      syncDirectory(dirname(destination));
+
+      return { path: destination, sizeOnDisk, operationCount };
+    } catch (error) {
+      if (!closed) {
+        target.close();
+      }
+
+      unlinkSync(temporaryPath);
+      throw error;
+    }
+  }
+
   close(): void {
     this.storage.close();
     this.lock?.release();
+  }
+
+  /**
+   * Refuses a {@link cloneToFile} destination that is the source file itself
+   * (by path, symlink or hard link — even with `overwrite`, that would replace
+   * the live database), a file currently opened by pocket-db (its `.lock`
+   * exists), or an existing file when `overwrite` is not set.
+   */
+  private assertCloneDestination(destination: string, overwrite: boolean): void {
+    const source = resolve(this.storage.path);
+
+    if (destination === source) {
+      throw new Error(`cloneToFile: destination "${destination}" is the source database file.`);
+    }
+
+    if (existsSync(`${destination}.lock`)) {
+      throw new Error(`cloneToFile: destination "${destination}" is opened by pocket-db (a .lock file exists).`);
+    }
+
+    if (!existsSync(destination)) {
+      return;
+    }
+
+    const destinationStat = statSync(destination);
+    const sourceStat = statSync(source);
+
+    if (
+      realpathSync(destination) === realpathSync(source) ||
+      (destinationStat.dev === sourceStat.dev && destinationStat.ino === sourceStat.ino)
+    ) {
+      throw new Error(`cloneToFile: destination "${destination}" is the source database file.`);
+    }
+
+    if (!overwrite) {
+      throw new Error(`cloneToFile: destination "${destination}" already exists (pass { overwrite: true } to replace it).`);
+    }
   }
 
   private shouldKeepOperation(operation: OperationRecord): boolean {
@@ -263,7 +352,10 @@ export class PocketDatabase implements Database {
     if (id.equals(CREATE_INDEX_OPERATION)) {
       const indexOp = decodeCreateIndexPayload(operation.payload);
       const collection = this.collectionsById.get(indexOp.collectionId.toString("hex"));
-      return collection !== undefined && collection.hasIndex(indexOp.field);
+      // Keep only records matching the live definition: a field whose index
+      // was dropped and recreated differently has several idx1 records, and
+      // the dropi between them is discarded below (see hasIndexDefinition).
+      return collection !== undefined && collection.hasIndexDefinition(indexOp);
     }
 
     if (id.equals(PUT_DOCUMENT_OPERATION)) {
@@ -532,5 +624,29 @@ function accumulate(core: StorageStatsCore, live: boolean, byteLength: number): 
   } else {
     core.deadBytes += byteLength;
     core.tombstoneCount += 1;
+  }
+}
+
+/**
+ * Best-effort `fsync` of a directory, so a rename into it survives a crash.
+ * Not supported on Windows (opening a directory fails there) and on some
+ * filesystems; the clone itself is already fsynced, so failures are ignored.
+ */
+function syncDirectory(directory: string): void {
+  if (process.platform === "win32") {
+    return;
+  }
+
+  let fd: number | undefined;
+
+  try {
+    fd = openSync(directory, "r");
+    fsyncSync(fd);
+  } catch {
+    // Ignored, see above.
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
   }
 }

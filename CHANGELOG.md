@@ -11,6 +11,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See [ROADMAP.md](ROADMAP.md) for planned features.
 
+### Added
+
+- **`db.cloneToFile(path, { overwrite? })`: compacted copy to a new file** (backup,
+  export). Writes every record a `compact()` would keep, in log order, to a temporary
+  file next to `path`, fsyncs it once, then renames it into place; the source file,
+  its offsets and indexes are never touched, so it is safe with open cursors. Refuses
+  an existing destination unless `overwrite: true`, and always refuses the source file
+  itself (path, symlink or hard link) and a file opened by pocket-db. Returns
+  `{ path, sizeOnDisk, operationCount }`. See
+  [ADR 0014](docs/adr/0014-clone-to-new-file.md). New benchmark: `npm run bench:clone
+  --workspace benchmarks`; `npm run bench:large -- --clone` times it on large files.
+
+### Changed
+
+- **Single-record reads use two reads instead of three**: `readOperationAtOffset` reads
+  the payload and its CRC32 in one call (they are contiguous on disk) into the buffer
+  that already holds the header. Same results and errors; files are unchanged. From
+  [ADR 0015](docs/adr/0015-lockfree-readonly-sessions.md).
+
+### Fixed
+
+- **`compact()` no longer makes a database unopenable after an index was dropped and
+  recreated with a different definition** (type, `unique` flag or partial filter).
+  Compaction kept both `idx1` records while discarding the `dropi` between them, so the
+  next open replayed two conflicting definitions and threw `Index already exists on …`.
+  Only the `idx1` record matching the live index is now kept. Files already compacted by
+  0.2.1 or earlier after such a sequence open again: on replay, a later `idx1` with a
+  conflicting definition replaces the earlier one (the last definition wins, as before
+  compaction), and the next `compact()` drops the stale record.
+
 ### Documentation
 
 - README repositioned around the original use case: a schema-less, persistent document
@@ -19,8 +49,8 @@ See [ROADMAP.md](ROADMAP.md) for planned features.
   scale* (measurements on the 1.1GB benchmark file and the 3.09GB production file).
 - New guide [docs/migrating-from-nedb.md](docs/migrating-from-nedb.md): API mapping,
   differences to watch for, and a one-shot migration script.
-- New [examples/](examples/): a CLI todo list, a persistent HTTP fetch cache, and a local
-  JSON API on `node:http`.
+- Examples live in the separate [pocket-examples](https://github.com/AxFab/pocket-examples)
+  repository, linked from the README (new: an HTTP fetch cache and a NeDB migration).
 - npm description and keywords updated (`nedb`, `nedb-alternative`, `mongodb`,
   `local-database`, …); same positioning in `llms.txt` and the documentation site.
 
