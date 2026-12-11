@@ -1,5 +1,7 @@
 export { pocketDb } from "./api/open.js";
 export type {
+  CloneOptions,
+  CloneResult,
   Collection,
   CollectionStats,
   CreateIndexOptions,

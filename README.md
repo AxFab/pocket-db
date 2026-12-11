@@ -174,6 +174,7 @@ db.collection(name: string): Collection
 db.getCollections(): string[]              // names of all registered collections
 db.existsCollection(name: string): boolean
 db.compact(): void                         // reclaim space from dead records
+db.cloneToFile(path, { overwrite? }): CloneResult // compacted copy to a new file (backup)
 db.verify(options?): VerifyResult          // decode every live document, report invalid ones
 db.close(): void
 ```
@@ -402,6 +403,17 @@ db.compact();
 ```
 
 After compaction, all in-memory indexes are refreshed automatically.
+
+### Backup: `cloneToFile()`
+
+`cloneToFile()` writes an independent, compacted copy of the database to a new file, without touching the source (safe with open cursors, callable at any time):
+
+```ts
+const { path, sizeOnDisk } = db.cloneToFile("backup.pdb");           // refuses an existing file
+db.cloneToFile("backup.pdb", { overwrite: true });                   // replace a previous backup
+```
+
+The copy is written to a temporary file, fsynced, then renamed into place, so the destination never holds a partial backup. The source file itself, and a file currently opened by pocket-db, are always refused. For a raw byte-for-byte copy (dead records included), a plain `cp` of the `.pdb` file is faster.
 
 ---
 

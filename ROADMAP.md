@@ -102,8 +102,8 @@ Roughly in priority order.
 
 | ADR | Subject |
 |---|---|
-| [0014](docs/adr/0014-clone-to-new-file.md) | `cloneToFile()`: write the live data set to a new file, separate from `compact()` (backup / restore) |
-| [0015](docs/adr/0015-lockfree-readonly-sessions.md) | Lock-free readonly sessions next to a single writer (sidecar generation counter) |
+| [0014](docs/adr/0014-clone-to-new-file.md) | `compact({ backup })`: in-place compaction that also writes a backup copy in the same pass (`cloneToFile()` itself is implemented) |
+| [0015](docs/adr/0015-lockfree-readonly-sessions.md) | Lock-free readonly sessions next to a single writer (sidecar generation counter); only the single-read `readOperationAtOffset` is implemented |
 | [0023](docs/adr/0023-index-provided-sort-order.md) | Serve `sort()` on a number-indexed field from the index order |
 
 ## V3 — advanced features

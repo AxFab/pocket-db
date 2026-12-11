@@ -11,6 +11,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See [ROADMAP.md](ROADMAP.md) for planned features.
 
+### Added
+
+- **`db.cloneToFile(path, { overwrite? })`: compacted copy to a new file** (backup,
+  export). Writes every record a `compact()` would keep, in log order, to a temporary
+  file next to `path`, fsyncs it once, then renames it into place; the source file,
+  its offsets and indexes are never touched, so it is safe with open cursors. Refuses
+  an existing destination unless `overwrite: true`, and always refuses the source file
+  itself (path, symlink or hard link) and a file opened by pocket-db. Returns
+  `{ path, sizeOnDisk, operationCount }`. See
+  [ADR 0014](docs/adr/0014-clone-to-new-file.md). New benchmark: `npm run bench:clone
+  --workspace benchmarks`; `npm run bench:large -- --clone` times it on large files.
+
+### Changed
+
+- **Single-record reads use two reads instead of three**: `readOperationAtOffset` reads
+  the payload and its CRC32 in one call (they are contiguous on disk) into the buffer
+  that already holds the header. Same results and errors; files are unchanged. From
+  [ADR 0015](docs/adr/0015-lockfree-readonly-sessions.md).
+
 ### Fixed
 
 - **`compact()` no longer makes a database unopenable after an index was dropped and

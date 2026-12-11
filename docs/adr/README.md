@@ -18,8 +18,8 @@ made, and what they trade off against.
 | [0011](0011-esm-first-dual-build.md) | ESM-First Source with a Generated CommonJS Build | Accepted |
 | [0012](0012-synchronous-writes.md) | All Storage I/O Is Synchronous, No Write Queue | Accepted |
 | [0013](0013-mongodb-style-object-id.md) | 12-Byte ObjectId-Style Document Identifiers | Accepted |
-| [0014](0014-clone-to-new-file.md) | Clone Writes the Live Data Set to a New File, Separate from `compact()` | Proposed |
-| [0015](0015-lockfree-readonly-sessions.md) | Lock-Free Readonly Sessions via a Sidecar Generation Counter and Per-Record Identity Checks | Proposed |
+| [0014](0014-clone-to-new-file.md) | Clone Writes the Live Data Set to a New File, Separate from `compact()` | Partially accepted (`cloneToFile()` implemented; `compact({ backup })` proposed) |
+| [0015](0015-lockfree-readonly-sessions.md) | Lock-Free Readonly Sessions via a Sidecar Generation Counter and Per-Record Identity Checks | Proposed (single-read `readOperationAtOffset` implemented) |
 | [0016](0016-bounded-candidate-range-read.md) | Multi-Candidate Reads Are Bounded to the Candidate Range, Not the Whole File | Superseded by [0021](0021-bounded-windowed-reads.md) |
 | [0017](0017-streaming-replay-buffer.md) | Replay Reads the Log Through a Bounded Sliding Window, Not One Whole-File Buffer | Accepted |
 | [0018](0018-lazy-bulk-read-by-limit.md) | The Bulk-Range Read Is Deferred Until `limit` Is Known, With a Bounded Per-Record Fallback | Superseded by [0021](0021-bounded-windowed-reads.md) |

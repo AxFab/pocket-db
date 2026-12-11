@@ -128,6 +128,27 @@ export interface VerifyResult {
  * log. `liveBytes + deadBytes` covers every record (the file header is not
  * counted here).
  */
+/** Options of {@link Database.cloneToFile}. */
+export interface CloneOptions {
+  /**
+   * Replace `destinationPath` when it already exists. Default `false`: a
+   * clone never silently clobbers an existing file. Even with `true`, the
+   * source database file itself and a destination currently opened by
+   * pocket-db (a `<destinationPath>.lock` file exists) are always refused.
+   */
+  overwrite?: boolean;
+}
+
+/** Summary returned by {@link Database.cloneToFile}. */
+export interface CloneResult {
+  /** Absolute path of the written clone. */
+  path: string;
+  /** Size of the clone on disk in bytes (file header + every kept record). */
+  sizeOnDisk: number;
+  /** Number of operation records written to the clone. */
+  operationCount: number;
+}
+
 export interface StorageStatsCore {
   /** Number of operation records in scope (live + dead). */
   operationCount: number;
@@ -219,6 +240,30 @@ export interface Database {
    * the new offsets and refreshes secondary indexes.
    */
   compact(): void;
+
+  /**
+   * Writes an independent, compacted copy of the database to a new file:
+   * every record a {@link compact} would keep, in log order, and nothing
+   * else. The source file, its offsets and its in-memory indexes are never
+   * touched, so — unlike `compact()` — this is safe with open cursors and can
+   * be called at any time (backup, export, handing a copy to another process).
+   *
+   * The copy keeps the source's serialization format. It is written to a
+   * temporary file next to `destinationPath`, fsynced once (whatever the
+   * source's `durability`), then renamed into place: `destinationPath` never
+   * holds a partial clone, and on error the temporary file is removed. The
+   * clone is a plain `.pdb` file; open it with `pocketDb()` like any other.
+   *
+   * Cost: one forward read of the source log (like `stats()`) plus one write
+   * of the live data. Disk usage grows by the live data size.
+   *
+   * @throws Error if `destinationPath` is the source file, is currently opened
+   *   by pocket-db (`<destinationPath>.lock` exists), or already exists and
+   *   `options.overwrite` is not `true`.
+   *
+   * See [ADR 0014](../../docs/adr/0014-clone-to-new-file.md).
+   */
+  cloneToFile(destinationPath: string, options?: CloneOptions): CloneResult;
 
   /**
    * Closes the database handle.
