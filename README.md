@@ -56,41 +56,8 @@ structured caches, offline-first prototypes.
 **Not a fit:** multiple processes writing the same file at once, complex aggregation
 pipelines, or anything that really wants a server database.
 
----
-
-## When to pick what
-
-pocket-db sits between JSON-file stores and SQL databases. A quick guide to the
-embedded options most often compared with it:
-
-| | Data model | Data larger than RAM | Cost of one write | Native build | Pick it when |
-|---|---|---|---|---|---|
-| **pocket-db** | Documents, MongoDB-style queries | Yes (only indexes in memory) | One appended record | No | You want Mongo-like documents in one local file, durable writes, and room to grow |
-| [NeDB](https://github.com/seald/nedb) | Documents, MongoDB-style queries | No (whole dataset in memory) | One appended line; the file is rewritten at each load and compaction | No | The dataset stays small and you already use its callback/async API |
-| [lowdb](https://github.com/typicode/lowdb) | A plain JS object you edit yourself | No | The whole file is rewritten | No | Config-sized data and no query language needed |
-| [LokiJS](https://github.com/techfort/LokiJS) | Documents, Mongo-like queries | No | The whole database is serialized on save | No | Fast in-memory reads matter most, persistence is secondary |
-| [better-sqlite3](https://github.com/WiseLibs/better-sqlite3) / [`node:sqlite`](https://nodejs.org/api/sqlite.html) | Tables and SQL | Yes | A B-tree page update | better-sqlite3: yes; `node:sqlite`: built into recent Node.js | You want SQL, a schema, joins and aggregation |
-
-## Coming from NeDB?
-
-pocket-db keeps NeDB's MongoDB-style queries and update operators, but stores
-documents on disk and keeps only indexes in memory: no full load into RAM at
-startup, no full-file rewrite at compaction time. The API is synchronous, and
-one `.pdb` file holds many collections instead of one file per datastore.
-
-```ts
-// NeDB (@seald-io/nedb)
-const users = new Datastore({ filename: "users.db", autoload: true });
-const admins = await users.findAsync({ role: "admin" });
-
-// pocket-db
-const db = pocketDb("./app.pdb");
-const admins = db.collection("users").find({ role: "admin" }).toArray();
-```
-
-See the **[NeDB migration guide](docs/migrating-from-nedb.md)** for the full API
-mapping, the differences to watch for (`_id` format, upserts, index types) and a
-one-shot migration script.
+Comparing options? See [When to pick what](#when-to-pick-what), or
+[Coming from NeDB?](#coming-from-nedb) if you are migrating.
 
 ---
 
@@ -154,6 +121,42 @@ Every document gets a `_id`: a 24-character lowercase hex string (12-byte Object
 Every document returned by `findOne`, `find`, or a cursor is a fresh, independent object that you fully own. Mutating a query result never affects what is stored — exactly what you'd expect from a real database. This holds whether the read came from disk or from the [hot-document cache](#hot-document-cache) (cached reads are deep-cloned on the way out).
 
 This is a deliberate guarantee: some in-memory stores return references to their internal objects by default, which is faster but means modifying a query result silently corrupts the database. Pocket DB always isolates your results.
+
+---
+
+## When to pick what
+
+pocket-db sits between JSON-file stores and SQL databases. A quick guide to the
+embedded options most often compared with it:
+
+| | Data model | Data larger than RAM | Cost of one write | Native build | Pick it when |
+|---|---|---|---|---|---|
+| **pocket-db** | Documents, MongoDB-style queries | Yes (only indexes in memory) | One appended record | No | You want Mongo-like documents in one local file, durable writes, and room to grow |
+| [NeDB](https://github.com/seald/nedb) | Documents, MongoDB-style queries | No (whole dataset in memory) | One appended line; the file is rewritten at each load and compaction | No | The dataset stays small and you already use its callback/async API |
+| [lowdb](https://github.com/typicode/lowdb) | A plain JS object you edit yourself | No | The whole file is rewritten | No | Config-sized data and no query language needed |
+| [LokiJS](https://github.com/techfort/LokiJS) | Documents, Mongo-like queries | No | The whole database is serialized on save | No | Fast in-memory reads matter most, persistence is secondary |
+| [better-sqlite3](https://github.com/WiseLibs/better-sqlite3) / [`node:sqlite`](https://nodejs.org/api/sqlite.html) | Tables and SQL | Yes | A B-tree page update | better-sqlite3: yes; `node:sqlite`: built into recent Node.js | You want SQL, a schema, joins and aggregation |
+
+## Coming from NeDB?
+
+pocket-db keeps NeDB's MongoDB-style queries and update operators, but stores
+documents on disk and keeps only indexes in memory: no full load into RAM at
+startup, no full-file rewrite at compaction time. The API is synchronous, and
+one `.pdb` file holds many collections instead of one file per datastore.
+
+```ts
+// NeDB (@seald-io/nedb)
+const users = new Datastore({ filename: "users.db", autoload: true });
+const admins = await users.findAsync({ role: "admin" });
+
+// pocket-db
+const db = pocketDb("./app.pdb");
+const admins = db.collection("users").find({ role: "admin" }).toArray();
+```
+
+See the **[NeDB migration guide](docs/migrating-from-nedb.md)** for the full API
+mapping, the differences to watch for (`_id` format, upserts, index types) and a
+one-shot migration script.
 
 ---
 
@@ -540,7 +543,7 @@ The `docs/` folder contains in-depth documentation available as a wiki:
 - [Hot-document cache](docs/cache.md) — LRU cache internals, offset versioning, eviction, benchmarks
 - [Compaction](docs/compact.md) — algorithm, invariants, secondary index refresh
 - [Migrating from NeDB](docs/migrating-from-nedb.md) — API mapping, differences, migration script
-- [Examples](examples/) — small runnable programs: a CLI todo list, an HTTP fetch cache, a local JSON API
+- [Examples](https://github.com/AxFab/pocket-examples) — standalone projects in a separate repository: an Electron notes app, a CLI expense tracker, a bookmarks API, an HTTP fetch cache, a NeDB migration
 
 ---
 

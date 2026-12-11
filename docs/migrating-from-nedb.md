@@ -71,7 +71,8 @@ NeDB datafiles are newline-delimited JSON, where a later line for the same
 `_id` replaces an earlier one and `{ "$$deleted": true }` marks a deletion.
 The script below replays that log, then inserts the surviving documents into
 a pocket-db collection, keeping the old id in `nedbId`. It needs nothing but
-pocket-db itself.
+pocket-db itself. A tested, ready-to-run version (with `$$date` conversion) is
+in [pocket-examples/05_nedb_migration](https://github.com/AxFab/pocket-examples/tree/develop/05_nedb_migration).
 
 ```ts
 // migrate-nedb.ts — usage: npx tsx migrate-nedb.ts users.db app.pdb users

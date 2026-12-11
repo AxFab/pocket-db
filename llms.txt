@@ -107,8 +107,9 @@ Decision Records) — see the docs list below.
 - [Compaction](docs/compact.md): reclaiming dead space from updates/deletes.
 - [Migrating from NeDB](docs/migrating-from-nedb.md): API mapping from NeDB /
   @seald-io/nedb, differences, and a one-shot migration script.
-- [Examples](examples/): small runnable programs (CLI todo list, HTTP fetch
-  cache, local JSON API).
+- [Examples](https://github.com/AxFab/pocket-examples): standalone example
+  projects in a separate repository (Electron notes app, CLI expense tracker,
+  bookmarks API, HTTP fetch cache, NeDB migration).
 - [Architecture Decision Records](docs/adr/README.md): every significant
   design decision, the alternatives considered, and why each was rejected —
   the most authoritative source for "why does it work this way."
