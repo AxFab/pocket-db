@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { pocketDb } from "../src/index.js";
@@ -22,8 +22,13 @@ import {
 
 const tempDirectories: string[] = [];
 
-function createTempDirectory(): string {
-  const directory = mkdtempSync(join(tmpdir(), "pocket-db-"));
+/**
+ * Creates a temporary directory, removed after each test.
+ *
+ * @param parent Directory to create it in (defaults to the OS temp directory).
+ */
+function createTempDirectory(parent: string = tmpdir()): string {
+  const directory = mkdtempSync(join(parent, "pocket-db-"));
   tempDirectories.push(directory);
   return directory;
 }
@@ -312,7 +317,13 @@ describe("file lock: in-memory registry", () => {
   });
 
   it("normalises relative and absolute paths to the same registry entry", () => {
-    const path = join(createTempDirectory(), "test.pdb");
+    let path = join(createTempDirectory(), "test.pdb");
+    // On Windows the temp directory can sit on another drive than the working
+    // directory (C: vs D: on GitHub runners), where no relative spelling exists
+    // and `relative()` returns the absolute path: use the working directory then.
+    if (isAbsolute(relative(process.cwd(), path))) {
+      path = join(createTempDirectory(process.cwd()), "test.pdb");
+    }
     const relativePath = relative(process.cwd(), path);
     assert.notEqual(relativePath, path, "test needs a distinct relative spelling");
 
