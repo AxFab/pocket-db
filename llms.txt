@@ -76,7 +76,9 @@ persisted except the log itself. Batch operations (`insertMany`,
 crash mid-batch discards the whole partial batch on replay, not part of it.
 Documents can be stored as JSON, BSON, or AMF3 (chosen per file at
 creation). An optional, off-by-default, byte-bounded LRU cache can keep hot
-documents parsed in memory for faster repeated reads.
+documents parsed in memory for faster repeated reads. An optional
+`encryptionKey` encrypts every record payload at rest with AES-256-GCM
+(proposed, ADR 0025).
 
 Large files (multi-GB) are a supported case: every multi-record read
 (replay at `open()`, query scans, index builds) goes through windows bounded

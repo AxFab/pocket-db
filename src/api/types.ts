@@ -2,6 +2,9 @@ import type { Query, UpdateExpression } from "../search/index.js";
 import type { SecondaryIndexDefinition, SecondaryIndexType } from "../indexes/index.js";
 import type { DocumentCacheStats } from "./document-cache.js";
 import { DurabilityMode } from "../types.js";
+import type { EncryptionKey } from "../storage/encryption.js";
+
+export type { EncryptionKey };
 
 /** Serialization format used for document payloads in the storage file. */
 export type SerializationFormat = "json" | "bson" | "amf3";
@@ -73,6 +76,29 @@ export interface OpenOptions {
    * [ADR 0024](../../docs/adr/0024-document-verification.md).
    */
   verify?: boolean;
+
+  /**
+   * Encrypts the database at rest (AES-256-GCM per record, ADR 0025).
+   *
+   * - `string` — a passphrase, stretched with scrypt (N=2^17, r=8, p=1) with a
+   *   random salt stored in the file header. Costs about 0.1–0.5 s and
+   *   128 MiB of memory once per `open()`, by design.
+   * - `Uint8Array` / `Buffer` of exactly 32 bytes — a raw high-entropy key
+   *   (OS keychain, KMS, `crypto.randomBytes(32)`), expanded with HKDF-SHA256:
+   *   no key-stretching cost at open.
+   *
+   * When the file does not exist it is created encrypted. An existing
+   * encrypted file cannot be opened without the key (and a wrong key fails
+   * `open()` with "invalid encryption key"); passing a key for an existing
+   * **plain** file throws — use `cloneToFile(path, { encryptionKey })` to
+   * write an encrypted copy.
+   *
+   * Encrypted: document bodies and ids, collection names, index definitions.
+   * Left in clear: record types, sizes and order (so the file size and write
+   * pattern), see the ADR. There is no key recovery: losing the key loses
+   * the data.
+   */
+  encryptionKey?: EncryptionKey;
 }
 
 /** Options of {@link Database.verify}. */
@@ -125,8 +151,8 @@ export interface VerifyResult {
 /**
  * Byte and record counters shared by {@link DatabaseStats} and
  * {@link CollectionStats}. Produced by a single forward scan of the operation
- * log. `liveBytes + deadBytes` covers every record (the file header is not
- * counted here).
+ * log. `liveBytes + deadBytes` covers every record (the file header, and
+ * the 52-byte encryption header of an encrypted file, are not counted here).
  */
 /** Options of {@link Database.cloneToFile}. */
 export interface CloneOptions {
@@ -137,6 +163,20 @@ export interface CloneOptions {
    * pocket-db (a `<destinationPath>.lock` file exists) are always refused.
    */
   overwrite?: boolean;
+
+  /**
+   * Encryption of the clone (ADR 0025):
+   *
+   * - omitted (default) — same as the source: an encrypted source gives a
+   *   copy encrypted with the same key, a plain source a plain copy;
+   * - a key — the copy is encrypted with this key (new random salt): encrypts
+   *   a plain database, or rotates the key of an encrypted one;
+   * - `null` — the copy is written in clear (decrypts an encrypted database).
+   *
+   * Every record of the clone is sealed again with a fresh nonce for its new
+   * offset. See {@link OpenOptions.encryptionKey} for the accepted keys.
+   */
+  encryptionKey?: EncryptionKey | null;
 }
 
 /** Summary returned by {@link Database.cloneToFile}. */
@@ -206,6 +246,12 @@ export interface Database {
    * [ADR 0019](https://github.com/AxFab/pocket-db/blob/main/docs/adr/0019-torn-tail-recovery-on-open.md).
    */
   readonly recovered: boolean;
+
+  /**
+   * `true` when the database file is encrypted at rest (opened with
+   * `encryptionKey`). See {@link OpenOptions.encryptionKey} and ADR 0025.
+   */
+  readonly encrypted: boolean;
 
   /**
    * Returns database-wide usage statistics: file size, live document count,

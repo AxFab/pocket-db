@@ -9,7 +9,8 @@
     "bench:large": "node --import tsx large-scale.ts",
     "bench:lock": "node --import tsx lock.ts",
     "bench:index": "node --import tsx index-features.ts",
-    "bench:clone": "node --import tsx clone.ts"
+    "bench:clone": "node --import tsx clone.ts",
+    "bench:encryption": "node --import tsx encryption.ts"
   },
   "dependencies": {
     "better-sqlite3": "^12.10.0",

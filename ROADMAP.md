@@ -49,6 +49,9 @@ benchmarks against SQLite, LokiJS, lowdb and a JSON file.
 - `db.verify()` and the `verify` open option: decode every live document and
   report (or fail `open()` on) invalid ones, the check replay no longer does
   for unindexed collections ([ADR 0024](docs/adr/0024-document-verification.md)).
+- Optional at-rest encryption, `encryptionKey` open option: AES-256-GCM per
+  record payload, offset-bound, key rotation through `cloneToFile()`
+  (prototype; [ADR 0025](docs/adr/0025-per-record-encryption-at-rest.md) proposed).
 
 ## Next (V2) — performance and robustness
 

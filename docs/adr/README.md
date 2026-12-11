@@ -29,6 +29,7 @@ made, and what they trade off against.
 | [0022](0022-id-ordered-view-and-id-pagination.md) | `_id` Ranges and `sort({ _id })` Are Served by a Lazily Built, Copy-on-Write Sorted View of the Primary Index | Accepted |
 | [0023](0023-index-provided-sort-order.md) | Serve `sort()` on a Number-Indexed Field from the Index Order | Proposed |
 | [0024](0024-document-verification.md) | Document Bodies Are Verified on Demand by `db.verify()` or the `verify` Open Option | Accepted |
+| [0025](0025-per-record-encryption-at-rest.md) | Optional At-Rest Encryption, One AES-256-GCM Seal per Record Payload | Proposed (prototype implemented) |
 
 See also the spec-level docs these ADRs reference: [storage.md](../storage.md),
 [file-format.md](../file-format.md), [indexes.md](../indexes.md),
