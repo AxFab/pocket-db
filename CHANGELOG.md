@@ -25,7 +25,7 @@ See [ROADMAP.md](ROADMAP.md) for planned features.
 
 - **Continuous integration on GitHub Actions** (`.github/workflows/ci.yml`): every push
   and pull request to `develop` or `main` runs `npm run lint`, `npm test` on Node 18,
-  20, 22 and 24 (Linux) plus Node 24 on Windows, and `npm run build` followed by a smoke
+  20, 22, 24 and 26 (Linux) plus Node 26 on Windows, and `npm run build` followed by a smoke
   check that the ESM and CJS entry points load. Benchmarks are not run in CI.
 
 ### Changed
