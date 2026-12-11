@@ -19,6 +19,7 @@ npm run bench        # run the benchmark suite (separate "benchmarks" workspace)
 npm run bench:lock --workspace benchmarks  # file-lock micro-benchmark (acquire/reclaim/parse)
 npm run bench:index --workspace benchmarks # multikey/partial index benchmark (pocket-db only)
 npm run bench:clone --workspace benchmarks # cloneToFile vs. raw copy vs. compact, findOne by _id
+npm run bench:encryption --workspace benchmarks # plain vs. encrypted: writes, open, reads, compact, clone
 npm run lint         # eslint .
 ```
 
@@ -83,6 +84,10 @@ All reads go through the internal `readExact(fd, length, position)`, which loops
 | `txnb` | Transaction begin |
 | `txnc` | Transaction commit |
 | `hol0` | Hole marker (used by compaction to pad dead space; silently skipped on replay) |
+
+### At-rest encryption (`src/storage/encryption.ts`, ADR 0025 — proposed, prototype)
+
+Optional, via the `encryptionKey` open option (passphrase string → scrypt N=2^17 r=8 p=1; 32-byte `Uint8Array` → HKDF-SHA256). Implemented entirely inside `FileStorage`, so every layer above sees plaintext payloads: `appendOperation`/`writeOperationAt` seal, `readOperationAtOffset`/`readOperations`/`WindowedRecordReader` (via the optional `RecordSource.openPayload`) open. Sealed payload = `[12-byte random nonce][ciphertext][16-byte tag]`, AAD = identifier + 8-byte BE record offset (records cannot be moved/swapped/relabelled). The offset is AAD, **never the nonce**: torn-tail truncation and compaction reuse offsets under the same key. Constant 28-byte overhead (alignment and in-place re-seal length preserved). CRC32 covers the sealed bytes, so torn-tail recovery works unchanged; an authentication failure always throws (decrypted outside the torn-tail `try`). Encrypted files: high bit of the major-version byte set (`ENCRYPTED_FORMAT_FLAG`), 52-byte encryption header after the 12-byte header (KDF id/params, 16-byte salt, key check), records start at `storage.dataStart` (64) — use `dataStart`, not `FILE_HEADER_BYTES`, for the first record. Replay, `stats()` and `compact()` liveness use `readOperations(undefined, { putIdentityOnly: true })`: `put1` identities are peeked unauthenticated (`RecordCipher.peekPrefix`, one AES-ECB keystream block) and bodies are authenticated when read; every other record type is fully authenticated. `compact()` re-seals moved records for their new offsets; `cloneToFile(path, { encryptionKey })` keeps (omitted), changes (key) or removes (`null`) encryption. Opening an encrypted file without/with a wrong key, or a plain file with a key, throws. `Database.encrypted` reports the mode.
 
 ### File Lock (`src/storage/file-lock.ts`)
 
@@ -321,6 +326,7 @@ pocketDb("./data.pdb")
 - Manual compaction (`db.compact()`)
 - Compacted copy to a new file (`db.cloneToFile(path, { overwrite? })`, ADR 0014): same `shouldKeepOperation` predicate as `compact()`, sequential `appendOperation` into a temporary file next to the destination, one `FileStorage.sync()`, then rename; refuses the source file (path/symlink/hard link) and a locked destination. Covered by `tests/clone.test.ts`; benchmarked by `benchmarks/clone.ts` (`bench:clone`) and `large-scale.ts --clone`
 - Single-process file lock (`.lock` file with `pid:hostname` + in-process registry + stale detection)
+- Optional at-rest encryption (`encryptionKey`, AES-256-GCM per record payload; prototype, ADR 0025 proposed)
 - Bounded windowed reads (`WindowedRecordReader`) for multi-candidate scans and index rebuild/refresh — windows grow from 64KiB to `maxReadBytes` (open option, 8MiB), isolated records are read on their own; peak read memory independent of file size (see [ADR 0021](docs/adr/0021-bounded-windowed-reads.md), superseding ADR 0016 and 0018)
 - `skip()` match-all fast path — O(1) instead of O(skipCount) document reads when the residual query is match-all
 - Bounded-memory streaming replay (`readOperations()`, 8MiB sliding window) — `open()`/`stats()`/`compact()` peak memory no longer scales with file size (see [ADR 0017](docs/adr/0017-streaming-replay-buffer.md))
@@ -353,6 +359,8 @@ The hot-document cache is covered by `tests/document-cache.test.ts`: unit tests 
 Multikey and partial indexes are covered by `tests/multikey-index.test.ts`, `tests/partial-index.test.ts` (including the planner's implication rule) and `tests/array-query-semantics.test.ts` (the evaluator), plus `tests/index-equivalence.test.ts`, a differential test asserting that creating any kind of index never changes `find()` results across mixed-type data. `idx1` payload round trips live in `tests/index-operation.test.ts`. The benchmark for these is `benchmarks/index-features.ts` (pocket-db only, like `unique`: the comparison adapters have no equivalent).
 
 `_id` ranges and `sort({ _id })` are covered by `tests/id-pagination.test.ts`: sorted-view maintenance and copy-on-write (`InMemoryPrimaryIndex` unit tests), range results equal to the evaluator's for every bound combination (including operands outside `[0-9a-f]`, which must fall back to a scan), the cursor snapshot with a range, `sort({ _id: ±1 })` equal to the eager order with skip/limit/filters, a keyset page reading about `limit` documents, and a full keyset walk visiting each live document exactly once despite updates, deletes and inserts between pages. The cross-engine suite has a `pageById (50)` case (`Adapter.pageAfterId`) and `large-scale.ts` compares skip/limit and keyset pagination.
+
+At-rest encryption is covered by `tests/encryption.test.ts`: `RecordCipher` unit tests (round trip, constant overhead, fresh nonces, AAD binding to offset/identifier, key check, salt tampering, peek), round trips through the public API (nothing readable on disk, BSON, passphrase and raw keys, stats invariant with the 64-byte header), key handling at open (missing/wrong key, key on a plain file, lock released), tamper detection (modified body detected on read/`verify()`, at open for indexed collections and non-document records, swapped records), torn-tail recovery, `compact()` and `cloneToFile()` encrypt/decrypt/rotate, and the storage-level readers. Benchmarked by `benchmarks/encryption.ts` (`bench:encryption`) and the `pocket-db (relaxed-json-enc)` adapter of the cross-engine suite.
 
 Document verification is covered by `tests/verify.test.ts`: healthy report and per-collection counts, undecodable body and `_id` mismatch reported with collection/id/offset, superseded bad versions ignored (live documents only), `maxErrors` truncation, collection filter and argument errors, bounded reads, and `open({ verify: true })` failing on an unindexed collection while releasing the lock. `large-scale.ts` times `db.verify()`.
 

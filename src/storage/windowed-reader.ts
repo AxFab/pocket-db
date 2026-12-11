@@ -34,8 +34,14 @@ export interface RecordSource {
   readonly size: number;
   /** Reads exactly `length` raw bytes at `offset` into `target[0, length)`. */
   readRawBytesInto(target: Buffer, offset: number, length: number): void;
-  /** Reads and validates the single record starting at `offset`. */
+  /** Reads and validates the single record starting at `offset` (payload already decrypted). */
   readOperationAtOffset(offset: number): OperationRecord;
+  /**
+   * Decrypts and authenticates the payload of a record parsed from a raw
+   * window (ADR 0025). Optional: a source without it (plain storage, test
+   * doubles) returns raw payloads as they are.
+   */
+  openPayload?(identifier: Buffer, payload: Buffer, offset: number): Buffer;
 }
 
 /**
@@ -148,7 +154,13 @@ export class WindowedRecordReader {
       return null;
     }
 
-    return { ...readOperationFromBuffer(this.window, relative), offset };
+    const record = readOperationFromBuffer(this.window, relative);
+
+    if (this.source.openPayload !== undefined) {
+      record.payload = this.source.openPayload(record.identifier, record.payload, offset);
+    }
+
+    return { ...record, offset };
   }
 
   /**

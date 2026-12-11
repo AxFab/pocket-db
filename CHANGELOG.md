@@ -13,6 +13,19 @@ See [ROADMAP.md](ROADMAP.md) for planned features.
 
 ### Added
 
+- **Optional at-rest encryption (prototype, [ADR 0025](docs/adr/0025-per-record-encryption-at-rest.md)
+  proposed).** `pocketDb(path, { encryptionKey })` seals every record payload with
+  AES-256-GCM (`node:crypto`, no dependency): random 96-bit nonce per record, the
+  record identifier and offset authenticated as AAD, CRC32 still over the stored bytes
+  so torn-tail recovery works without the key. The key is a passphrase (scrypt
+  N=2^17, r=8, p=1) or a raw 32-byte key (HKDF-SHA256), with a random salt and a key
+  check in a new 52-byte encryption header; encrypted files set the high bit of the
+  format major byte so older versions refuse them. `compact()` re-seals moved records;
+  `cloneToFile(path, { encryptionKey })` encrypts, decrypts (`null`) or rotates the
+  key. `Database.encrypted` reports the mode. Plain files are unchanged. New
+  benchmark: `npm run bench:encryption --workspace benchmarks`, and a
+  `pocket-db (relaxed-json-enc)` adapter in the cross-engine suite.
+
 - **`db.cloneToFile(path, { overwrite? })`: compacted copy to a new file** (backup,
   export). Writes every record a `compact()` would keep, in log order, to a temporary
   file next to `path`, fsyncs it once, then renames it into place; the source file,

@@ -40,7 +40,41 @@ in the file is a document encoded in that format — see the encoders under
 `src/storage/encoding/` for the BSON/AMF3 wire layouts, which are not detailed
 byte-by-byte in this document (only the JSON case is below in "Put Document").
 
-Operation records start at byte offset 12 (immediately after the file header).
+Operation records start at byte offset 12 (immediately after the file header),
+or at byte offset 64 on an encrypted file (see below).
+
+## Encrypted Files
+
+An encrypted file (`encryptionKey` open option,
+[ADR 0025](adr/0025-per-record-encryption-at-rest.md)) sets the high bit of the
+format major byte (`0x80 | major`, so `0x80` today; versions without
+encryption support refuse it as an unknown major version) and is followed by a
+52-byte encryption header:
+
+```text
+1 byte    cipher id (1 = AES-256-GCM)
+1 byte    KDF id (1 = scrypt over a passphrase, 2 = HKDF-SHA256 over a raw 32-byte key)
+1 byte    scrypt log2(N)   (0 for HKDF)
+1 byte    scrypt r         (0 for HKDF)
+1 byte    scrypt p         (0 for HKDF)
+3 bytes   reserved, zero
+16 bytes  salt
+12 bytes  key-check nonce
+16 bytes  key-check tag (AES-GCM of an empty plaintext, AAD = 12-byte file header + the 24 bytes above)
+```
+
+Every record keeps the envelope below (identifier, length and CRC32 in clear,
+the CRC32 computed over the stored bytes), but its payload is sealed:
+
+```text
+12 bytes  random nonce
+N bytes   AES-256-GCM ciphertext of the plaintext payload (same length, so still 4-byte aligned)
+16 bytes  GCM tag, AAD = identifier (4 bytes) + record offset (uint64 big-endian)
+```
+
+Every operation (including `ncl1`, `idx1`, `del1`, `txnb`/`txnc`) is sealed,
+so an encrypted record is always 28 bytes longer than its plain equivalent.
+The payload layouts documented below describe the **plaintext**.
 
 ## Operation Record
 

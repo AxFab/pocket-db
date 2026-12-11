@@ -33,6 +33,7 @@ const adapters = [
   new PocketDbAdapter('strict-json'),
   new PocketDbAdapter('relaxed-json'),
   new PocketDbAdapter('relaxed-json-cache'),
+  new PocketDbAdapter('relaxed-json-enc'),
   new PocketDbAdapter('relaxed-bson'),
   new PocketDbAdapter('relaxed-amf3'),
   new SqliteAdapter('memory'),
