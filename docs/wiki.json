@@ -2,7 +2,7 @@
   "name": "pocket-db",
   "title": "Pocket DB",
   "host": "pocket-db.axfab.net",
-  "keywords": ["nodejs", "typescript", "mongodb", "nosql", "sqlite", "embedded-database", "nosql-database", "document-store", "append-only", "electron"],
+  "keywords": ["nodejs", "typescript", "mongodb", "nosql", "nedb", "nedb-alternative", "embedded-database", "local-database", "nosql-database", "document-store", "append-only", "electron"],
   "npm": "@axfab/pocket-db",
   "github": "axfab/pocket-db",
   "image": "img/pocket-db.png",
@@ -14,8 +14,8 @@
       "src": "README.md",
       "icon": "<path d=\"M8 1a7 7 0 100 14A7 7 0 008 1zM7 4h2v2H7V4zm0 3h2v5H7V7z\"/>",
       "type": "SoftwareApplication",
-      "title": "Pocket DB — Embedded single-file NoSQL for Node.js",
-      "description": "An embedded, single-file NoSQL database for Node.js — zero dependencies, append-only storage, MongoDB-compatible API."
+      "title": "Pocket DB — Schema-less local document database for Node.js",
+      "description": "A schema-less, persistent document store for Node.js local tools: one file, MongoDB-style API, no server, zero native dependencies. Only indexes live in memory."
     }
   ],
   "docs": [
@@ -72,6 +72,15 @@
       "type": "TechArticle",
       "title": "Compaction Algorithm — Pocket DB",
       "description": "How db.compact() rewrites the Pocket DB file to reclaim space from deleted and updated records in a single forward pass."
+    },
+    {
+      "id": "migrating-from-nedb.html",
+      "label": "Migrating from NeDB",
+      "src": "docs/migrating-from-nedb.md",
+      "icon": "<path d=\"M2 7h9V4l4 4-4 4V9H2V7z\"/>",
+      "type": "TechArticle",
+      "title": "Migrating from NeDB — Pocket DB",
+      "description": "Move a NeDB or @seald-io/nedb datastore to Pocket DB: API mapping, differences to watch for, and a one-shot migration script."
     }
   ],
   "bottom": [

@@ -52,6 +52,19 @@ See [ROADMAP.md](ROADMAP.md) for planned features.
   `Could not find '…/tests/*.test.ts'`. The glob is now left to the shell (Node 21+ still
   expands it where the shell does not, e.g. `cmd.exe` on Windows).
 
+### Documentation
+
+- README repositioned around the original use case: a schema-less, persistent document
+  store for local tools. New sections *When to pick what* (pocket-db vs NeDB, lowdb,
+  LokiJS, better-sqlite3 / `node:sqlite`), *Coming from NeDB?* and *Performance → At
+  scale* (measurements on the 1.1GB benchmark file and the 3.09GB production file).
+- New guide [docs/migrating-from-nedb.md](docs/migrating-from-nedb.md): API mapping,
+  differences to watch for, and a one-shot migration script.
+- Examples live in the separate [pocket-examples](https://github.com/AxFab/pocket-examples)
+  repository, linked from the README (new: an HTTP fetch cache and a NeDB migration).
+- npm description and keywords updated (`nedb`, `nedb-alternative`, `mongodb`,
+  `local-database`, …); same positioning in `llms.txt` and the documentation site.
+
 ## [0.2.1] — 2026-11-08
 
 Upgrading from 0.2.0: database files are unchanged. One behaviour change to check

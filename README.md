@@ -6,8 +6,9 @@
   </picture>
 </p>
 
-**Pocket DB** — the local database for Electron, desktop and CLI apps.
-One file, **zero native dependencies**, a familiar MongoDB-style API.
+**Pocket DB** — a schema-less, persistent document store for local tools.
+MongoDB-style API, one file, no server, **zero native dependencies**.
+Only indexes live in memory, so your data can outgrow RAM.
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@axfab/pocket-db"><img src="https://img.shields.io/npm/v/@axfab/pocket-db.svg" alt="npm version" /></a>
@@ -18,10 +19,10 @@ One file, **zero native dependencies**, a familiar MongoDB-style API.
 
 ---
 
-Add persistent local storage to a Node.js or Electron app — no server, no daemon,
-and **no native bindings**. No `node-gyp`, no rebuilding against every Electron
-version, none of the `better-sqlite3` recompile dance. Run `npm install` and you
-have a working document store backed by a single file.
+Give a CLI tool, a script, a local server or a desktop app a real database — no
+server to install, no schema to migrate, and **no native bindings** to rebuild
+(no `node-gyp`, none of the `better-sqlite3` recompile dance). Run `npm install`
+and you have a working document store backed by a single file.
 
 ```ts
 import { pocketDb } from "@axfab/pocket-db";
@@ -44,15 +45,19 @@ That's the whole setup — open a file, work with collections of JSON documents,
 - 🍃 **MongoDB-style API** — `find` / `insert` / `update` with the operators you already know
 - ⚡ **Append-only writes** — every mutation is a fast sequential append, with crash-safe batches
 - 🛡️ **Safe reads** — every query returns an independent copy, so mutating a result never corrupts your stored data
+- 📈 **Bigger than RAM** — only indexes are held in memory; documents are read from disk on demand. Used in production on a 3 GB file
 
 Inspired by SQLite (one embedded file) and MongoDB (document model), but intentionally
 small. The core rule — *never reserialise the whole database on a write* — makes every
 insert, update and delete a fast append, and reads seek straight to a document's offset.
 
-**Good fit:** Electron & desktop apps, CLI tools, local servers, plugins, structured
-caches, offline-first prototypes.  
+**Good fit:** CLI tools and scripts, local servers, desktop and Electron apps, plugins,
+structured caches, offline-first prototypes.  
 **Not a fit:** multiple processes writing the same file at once, complex aggregation
 pipelines, or anything that really wants a server database.
+
+Comparing options? See [When to pick what](#when-to-pick-what), or
+[Coming from NeDB?](#coming-from-nedb) if you are migrating.
 
 ---
 
@@ -116,6 +121,42 @@ Every document gets a `_id`: a 24-character lowercase hex string (12-byte Object
 Every document returned by `findOne`, `find`, or a cursor is a fresh, independent object that you fully own. Mutating a query result never affects what is stored — exactly what you'd expect from a real database. This holds whether the read came from disk or from the [hot-document cache](#hot-document-cache) (cached reads are deep-cloned on the way out).
 
 This is a deliberate guarantee: some in-memory stores return references to their internal objects by default, which is faster but means modifying a query result silently corrupts the database. Pocket DB always isolates your results.
+
+---
+
+## When to pick what
+
+pocket-db sits between JSON-file stores and SQL databases. A quick guide to the
+embedded options most often compared with it:
+
+| | Data model | Data larger than RAM | Cost of one write | Native build | Pick it when |
+|---|---|---|---|---|---|
+| **pocket-db** | Documents, MongoDB-style queries | Yes (only indexes in memory) | One appended record | No | You want Mongo-like documents in one local file, durable writes, and room to grow |
+| [NeDB](https://github.com/seald/nedb) | Documents, MongoDB-style queries | No (whole dataset in memory) | One appended line; the file is rewritten at each load and compaction | No | The dataset stays small and you already use its callback/async API |
+| [lowdb](https://github.com/typicode/lowdb) | A plain JS object you edit yourself | No | The whole file is rewritten | No | Config-sized data and no query language needed |
+| [LokiJS](https://github.com/techfort/LokiJS) | Documents, Mongo-like queries | No | The whole database is serialized on save | No | Fast in-memory reads matter most, persistence is secondary |
+| [better-sqlite3](https://github.com/WiseLibs/better-sqlite3) / [`node:sqlite`](https://nodejs.org/api/sqlite.html) | Tables and SQL | Yes | A B-tree page update | better-sqlite3: yes; `node:sqlite`: built into recent Node.js | You want SQL, a schema, joins and aggregation |
+
+## Coming from NeDB?
+
+pocket-db keeps NeDB's MongoDB-style queries and update operators, but stores
+documents on disk and keeps only indexes in memory: no full load into RAM at
+startup, no full-file rewrite at compaction time. The API is synchronous, and
+one `.pdb` file holds many collections instead of one file per datastore.
+
+```ts
+// NeDB (@seald-io/nedb)
+const users = new Datastore({ filename: "users.db", autoload: true });
+const admins = await users.findAsync({ role: "admin" });
+
+// pocket-db
+const db = pocketDb("./app.pdb");
+const admins = db.collection("users").find({ role: "admin" }).toArray();
+```
+
+See the **[NeDB migration guide](docs/migrating-from-nedb.md)** for the full API
+mapping, the differences to watch for (`_id` format, upserts, index types) and a
+one-shot migration script.
 
 ---
 
@@ -501,6 +542,8 @@ The `docs/` folder contains in-depth documentation available as a wiki:
 - [Indexes](docs/indexes.md) — primary index, StringIndex, NumberIndex, multikey (array) indexing, partial indexes, unique constraints, query planner
 - [Hot-document cache](docs/cache.md) — LRU cache internals, offset versioning, eviction, benchmarks
 - [Compaction](docs/compact.md) — algorithm, invariants, secondary index refresh
+- [Migrating from NeDB](docs/migrating-from-nedb.md) — API mapping, differences, migration script
+- [Examples](https://github.com/AxFab/pocket-examples) — standalone projects in a separate repository: an Electron notes app, a CLI expense tracker, a bookmarks API, an HTTP fetch cache, a NeDB migration
 
 ---
 
@@ -512,6 +555,26 @@ The `docs/` folder contains in-depth documentation available as a wiki:
 ---
 
 ## Performance
+
+### At scale
+
+pocket-db keeps only its indexes in memory, so the size of a database is bounded
+by the disk, not by RAM. It runs in production on a **3.09 GB** file (a genealogy
+project), and the large-scale benchmark tracks real files of that kind:
+
+| Measure (1.1 GB file, 1.16M documents, 5 collections, 3 indexes) | Result |
+| :--- | ---: |
+| `open()`: log replay and index rebuild | ~11 s |
+| Peak memory during `open()` | 0.93 GB RSS |
+| Indexed `$in` lookup of 20 scattered ids | 0.3–1.8 ms |
+| Host | Linux VM, 3.9 GB RAM, Node 22 |
+
+The cost is paid at startup: indexes are rebuilt from the log at every `open()`.
+Persisted index snapshots, on the [roadmap](ROADMAP.md), are the next step to
+remove it. Details and measurements: [ADR 0021](docs/adr/0021-bounded-windowed-reads.md);
+run `npm run bench:large --workspace benchmarks` against your own files.
+
+### Against other embedded stores
 
 Pocket DB is built for fast, durable writes. Benchmarked against other embedded
 stores on 1,000 documents across the operations in our benchmark suite — ops/sec,
@@ -526,7 +589,7 @@ adapters and operations side by side. Regenerate anytime with `npm run bench`, w
 prints a width-aware ranked view to the console and refreshes `RESULTS.md` and
 `results.json`.
 
-### Reading the results
+#### Reading the results
 
 **Writes — where pocket-db shines.** Every mutation is a single sequential append:
 no B-tree rebalancing, no page allocation, no full-file reserialisation. That's why
