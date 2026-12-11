@@ -105,6 +105,8 @@ Before submitting, ask yourself:
 - [ ] Is documentation up to date?
 - [ ] If performance-relevant, did you run benchmarks?
 
+GitHub Actions runs lint, the test suite (Node 18 to 24, plus Windows) and the build on every pull request to `develop` or `main` (see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)). Running `npm run lint && npm test` locally first saves a round trip.
+
 **If you skipped any of these**, that's okay — but explain why in the PR description. "I didn't add tests because this only affects the build pipeline" is fine. Silence is not.
 
 

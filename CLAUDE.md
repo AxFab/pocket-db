@@ -22,6 +22,8 @@ npm run bench:clone --workspace benchmarks # cloneToFile vs. raw copy vs. compac
 npm run lint         # eslint .
 ```
 
+CI (`.github/workflows/ci.yml`, GitHub Actions) runs `npm run lint`, `npm test` on Node 18/20/22/24 (plus Node 24 on Windows) and `npm run build` with an ESM/CJS load smoke test, on pushes and PRs to `develop`/`main`. Dependencies are installed with `npm ci --ignore-scripts` (skips better-sqlite3's native build, only needed by benchmarks). Keep the `npm test` glob unquoted: Node 18/20 do not expand globs themselves.
+
 To run a single test file:
 ```bash
 node --import tsx --test "tests/indexes.test.ts"

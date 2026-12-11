@@ -23,6 +23,11 @@ See [ROADMAP.md](ROADMAP.md) for planned features.
   [ADR 0014](docs/adr/0014-clone-to-new-file.md). New benchmark: `npm run bench:clone
   --workspace benchmarks`; `npm run bench:large -- --clone` times it on large files.
 
+- **Continuous integration on GitHub Actions** (`.github/workflows/ci.yml`): every push
+  and pull request to `develop` or `main` runs `npm run lint`, `npm test` on Node 18,
+  20, 22 and 24 (Linux) plus Node 24 on Windows, and `npm run build` followed by a smoke
+  check that the ESM and CJS entry points load. Benchmarks are not run in CI.
+
 ### Changed
 
 - **Single-record reads use two reads instead of three**: `readOperationAtOffset` reads
@@ -40,6 +45,12 @@ See [ROADMAP.md](ROADMAP.md) for planned features.
   0.2.1 or earlier after such a sequence open again: on replay, a later `idx1` with a
   conflicting definition replaces the earlier one (the last definition wins, as before
   compaction), and the next `compact()` drops the stale record.
+
+- **`npm test` and `npm run test:coverage` work again on Node 18 and 20**, as promised
+  by `"engines": { "node": ">=18" }`. The test files were passed as a quoted glob
+  (`'tests/*.test.ts'`), which only Node 21+ expands itself; Node 18/20 failed with
+  `Could not find '…/tests/*.test.ts'`. The glob is now left to the shell (Node 21+ still
+  expands it where the shell does not, e.g. `cmd.exe` on Windows).
 
 ## [0.2.1] — 2026-11-08
 

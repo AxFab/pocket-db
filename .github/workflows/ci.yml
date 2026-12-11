@@ -1,0 +1,86 @@
+# Continuous integration for pocket-db.
+#
+# Runs on every push and pull request targeting `develop` or `main`:
+#   - `lint`  : ESLint over the library and tests (`npm run lint`), once.
+#   - `test`  : the node:test suite (`npm test`) on every Node.js major that
+#               `package.json` "engines" (>=18) promises to support. Node 18
+#               matters on its own: it exercises the pure-JS CRC-32 fallback
+#               (no `zlib.crc32` before Node 20.15 / 22.2).
+#   - `build` : the ESM + CJS TypeScript build (`npm run build`), once, and a
+#               smoke check that both entry points load.
+#
+# Benchmarks are intentionally not run here (slow, noisy on shared runners).
+# CodeQL is configured separately in the repository's code scanning settings.
+#
+# Dependencies are installed with `--ignore-scripts`: the only install script
+# in the tree is better-sqlite3's native build, used by the `benchmarks`
+# workspace alone, and it has no prebuilt binary for every Node version in the
+# matrix. Nothing CI runs needs it.
+
+name: CI
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or PR cancels the run still in progress.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+
+  test:
+    name: Test (Node ${{ matrix.node }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        node: [18, 20, 22, 24]
+        include:
+          # File locking, renames and paths behave differently on Windows.
+          - os: windows-latest
+            node: 24
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      # Both published entry points must load and expose pocketDb().
+      - name: Smoke-test the ESM and CJS outputs
+        run: |
+          node --input-type=module -e "import { pocketDb } from './dist/index.js'; if (typeof pocketDb !== 'function') process.exit(1);"
+          node -e "const { pocketDb } = require('./dist/cjs/index.js'); if (typeof pocketDb !== 'function') process.exit(1);"
