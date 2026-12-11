@@ -1,11 +1,13 @@
 # Pocket DB
 
-> Pocket DB (npm package `@axfab/pocket-db`) is an embedded, single-file,
-> append-only NoSQL document database for Node.js, with a MongoDB-style API.
-> It targets desktop apps (Electron, CLI tools), local servers, plugins, and
-> structured caches — anywhere a single embedded `.pdb` file, zero native
-> dependencies, and a familiar `find`/`insert`/`update` API are wanted instead
-> of a server database.
+> Pocket DB (npm package `@axfab/pocket-db`) is a schema-less, persistent
+> document store for Node.js local tools: an embedded, single-file,
+> append-only NoSQL database with a MongoDB-style API. It targets CLI tools,
+> scripts, local servers, desktop and Electron apps, plugins, and structured
+> caches — anywhere a single embedded `.pdb` file, zero native dependencies,
+> and a familiar `find`/`insert`/`update` API are wanted instead of a server
+> database. It is a NeDB alternative that keeps only indexes in memory, so
+> the data can be larger than RAM.
 
 Pocket DB is written in TypeScript, ships its own type declarations, and has
 no native bindings — no `node-gyp`, no per-Electron rebuild step, unlike
@@ -103,6 +105,11 @@ Decision Records) — see the docs list below.
   cursor/sort/skip/limit semantics.
 - [Hot-document cache](docs/cache.md): LRU cache internals and benchmarks.
 - [Compaction](docs/compact.md): reclaiming dead space from updates/deletes.
+- [Migrating from NeDB](docs/migrating-from-nedb.md): API mapping from NeDB /
+  @seald-io/nedb, differences, and a one-shot migration script.
+- [Examples](https://github.com/AxFab/pocket-examples): standalone example
+  projects in a separate repository (Electron notes app, CLI expense tracker,
+  bookmarks API, HTTP fetch cache, NeDB migration).
 - [Architecture Decision Records](docs/adr/README.md): every significant
   design decision, the alternatives considered, and why each was rejected —
   the most authoritative source for "why does it work this way."
