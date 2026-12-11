@@ -17,6 +17,7 @@ dist/
 !*.svg
 !.git*
 !.npm*
+!.github/**
 !LICENSE
 !llms.txt
 
