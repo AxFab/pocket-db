@@ -1,6 +1,7 @@
 import { FileLock } from "../storage/file-lock.js";
 import { FileStorage } from "../storage/file-storage.js";
 import { DEFAULT_MAX_READ_BYTES } from "../storage/windowed-reader.js";
+import { assertEncryptionKey } from "../storage/encryption.js";
 import {
   getEncoder,
   SERIALIZATION_FORMAT_AMF3,
@@ -31,7 +32,8 @@ export function open(options: OpenOptions = {}): Database {
       dbPath,
       options.durability ?? "relaxed",
       requestedFormatByte,
-      options.maxReadBytes ?? DEFAULT_MAX_READ_BYTES
+      options.maxReadBytes ?? DEFAULT_MAX_READ_BYTES,
+      options.encryptionKey === undefined ? undefined : { key: assertEncryptionKey(options.encryptionKey) }
     );
     const encoder = getEncoder(storage.serializationFormat);
     return new PocketDatabase(storage, lock, encoder, { verify: options.verify ?? false });

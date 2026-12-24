@@ -9,6 +9,13 @@ export const MAGIC_HEADER_BYTES = Buffer.from(MAGIC_HEADER, "utf8");
 export const FORMAT_HEADER_BYTES = 4;
 export const FORMAT_MAJOR_VERSION = 0;
 export const FORMAT_MINOR_VERSION = 1;
+/**
+ * Major version of the extended header (12-byte prefix + `dataStart` +
+ * header extensions), written only when a file needs a header extension,
+ * e.g. encryption. See `file-header.ts` and ADR 0025.
+ */
+export const FORMAT_MAJOR_VERSION_EXTENDED = 1;
+export const FORMAT_MINOR_VERSION_EXTENDED = 0;
 /** Default serialization format written into new files: JSON (`'j'`). */
 export const SERIALIZATION_FORMAT = "j".charCodeAt(0);
 /** BSON serialization format byte (`'b'`). */

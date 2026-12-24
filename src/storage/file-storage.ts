@@ -1,21 +1,53 @@
 import { closeSync, existsSync, fsyncSync, fstatSync, ftruncateSync, openSync, readSync, writeSync } from "node:fs";
 import {
   FILE_HEADER_BYTES,
-  FORMAT_MAJOR_VERSION,
-  FORMAT_MINOR_VERSION,
-  MAGIC_HEADER,
-  MAGIC_HEADER_BYTES,
   OPERATION_CRC32_BYTES,
   OPERATION_HEADER_BYTES,
   OPERATION_IDENTIFIER_BYTES,
+  PUT_DOCUMENT_OPERATION,
+  DOCUMENT_IDENTIFIER_BYTES,
   SERIALIZATION_FORMAT,
   SERIALIZATION_FORMAT_AMF3,
-  SERIALIZATION_FORMAT_BSON,
-  SERIALIZATION_VERSION
+  SERIALIZATION_FORMAT_BSON
 } from "./constants.js";
-import { decodeOperationRecord, encodeOperationRecord, readOperationFromBuffer, type OperationRecord } from "./operation-record.js";
+import {
+  decodeOperationRecordView,
+  encodeOperationRecord,
+  readOperationFromBuffer,
+  readOperationViewFromBuffer,
+  type OperationRecord
+} from "./operation-record.js";
 import type { DurabilityMode } from '../types.js'
+import {
+  ENCRYPTION_EXTENSION_ID,
+  KEY_CHECK_EXCLUDED_BYTES,
+  KEY_CHECK_NONCE_OFFSET,
+  RecordCipher,
+  type EncryptionKey,
+  type ScryptParameters
+} from "./encryption.js";
 import { assertMaxReadBytes, DEFAULT_MAX_READ_BYTES, WindowedRecordReader } from "./windowed-reader.js";
+import {
+  encodeFileHeader,
+  headerAuthenticatedData,
+  isCriticalExtension,
+  readFileHeader,
+  type ParsedFileHeader
+} from "./file-header.js";
+
+/** Serialization format bytes this version can read. */
+const SUPPORTED_SERIALIZATION_FORMATS: ReadonlySet<number> = new Set([
+  SERIALIZATION_FORMAT,
+  SERIALIZATION_FORMAT_BSON,
+  SERIALIZATION_FORMAT_AMF3
+]);
+
+/**
+ * Header extensions this version understands. An unknown extension whose
+ * identifier starts with an uppercase letter (critical) fails `open()`; an
+ * unknown lowercase one (ancillary) is ignored. See `file-header.ts`.
+ */
+const KNOWN_HEADER_EXTENSIONS: ReadonlySet<string> = new Set([ENCRYPTION_EXTENSION_ID]);
 
 
 /**
@@ -35,6 +67,45 @@ import { assertMaxReadBytes, DEFAULT_MAX_READ_BYTES, WindowedRecordReader } from
  */
 export const MAX_READ_CHUNK_BYTES = 512 * 1024 * 1024;
 
+/** Identity prefix of a `put1` payload: 4-byte collection id + 12-byte document id. */
+const PUT_IDENTITY_BYTES = 4 + DOCUMENT_IDENTIFIER_BYTES;
+
+/**
+ * Encryption requested from {@link FileStorage.open} (ADR 0025).
+ *
+ * - `{ key }` — the caller's key material. Required to open an existing
+ *   encrypted file; creates an encrypted file when the file does not exist.
+ *   `scrypt` overrides the passphrase KDF cost of a **new** file (tests use a
+ *   low cost; the default is the OWASP minimum).
+ * - `{ cipher }` — reuse the data key and encryption header of another open
+ *   file (only when creating a file: `cloneToFile()` keeping the source key,
+ *   without paying the key derivation again).
+ */
+/** Options of {@link FileStorage.readOperations}. */
+export interface ReadOperationsOptions {
+  /**
+   * On an encrypted file, yield `put1` records with only their 16-byte
+   * identity (collection id + document id) as `payload`, decrypted without
+   * authentication ({@link RecordCipher.peekPrefix}), and `identityOnly: true`.
+   * For scans that only need identities (replay, stats, compaction
+   * liveness): about 7x cheaper per record than a full decryption. Ignored on
+   * a plain file. Other records are always fully decrypted and authenticated.
+   */
+  putIdentityOnly?: boolean;
+}
+
+/** A record yielded by {@link FileStorage.readOperations}. */
+export interface ScannedOperation extends OperationRecord {
+  offset: number;
+  byteLength: number;
+  /** `true` when `payload` is only the unauthenticated identity (see {@link ReadOperationsOptions}). */
+  identityOnly?: boolean;
+}
+
+export type StorageEncryption =
+  | { key: EncryptionKey; scrypt?: ScryptParameters }
+  | { cipher: RecordCipher };
+
 export class FileStorage {
   private currentOffset: number;
   private tornTailRecovered = false;
@@ -52,7 +123,19 @@ export class FileStorage {
      * multi-record reads ({@link createRecordReader}). See the `maxReadBytes`
      * open option and [ADR 0021](../../docs/adr/0021-bounded-windowed-reads.md).
      */
-    readonly maxReadBytes: number = DEFAULT_MAX_READ_BYTES
+    readonly maxReadBytes: number = DEFAULT_MAX_READ_BYTES,
+    /**
+     * Payload cipher of an encrypted file, `null` for a plain file. When set,
+     * every payload is sealed on append and opened (decrypted and
+     * authenticated) on read, so every layer above sees plaintext payloads.
+     */
+    readonly cipher: RecordCipher | null = null,
+    /**
+     * File offset of the first record: 12 for a version 0 header, the
+     * header's `dataStart` field for a version 1 (extended) header. Every
+     * scan of the log (replay, stats, compaction) starts here.
+     */
+    readonly dataStart: number = FILE_HEADER_BYTES
   ) {
     this.currentOffset = initialOffset;
   }
@@ -63,6 +146,11 @@ export class FileStorage {
    */
   get size(): number {
     return this.currentOffset;
+  }
+
+  /** `true` when the file is encrypted (ADR 0025). */
+  get encrypted(): boolean {
+    return this.cipher !== null;
   }
 
   /**
@@ -97,67 +185,50 @@ export class FileStorage {
    *   header when **creating** a new file.  Ignored when opening an existing
    *   file (the format is read from the existing header instead).
    *   Defaults to {@link SERIALIZATION_FORMAT} (`'j'` = JSON).
+   * @param maxReadBytes - Upper bound of every read window.
+   * @param encryption - Encryption key (or cipher to share), see
+   *   {@link StorageEncryption}. A new file is created encrypted when given.
+   *   An existing encrypted file requires it; giving it for an existing plain
+   *   file throws (use `cloneToFile(path, { encryptionKey })` to encrypt a
+   *   copy instead).
+   * @throws Error on an invalid header, a missing or wrong key.
    */
   static open(
     path: string,
     durability: DurabilityMode = "relaxed",
     newFileFormatByte: number = SERIALIZATION_FORMAT,
-    maxReadBytes: number = DEFAULT_MAX_READ_BYTES
+    maxReadBytes: number = DEFAULT_MAX_READ_BYTES,
+    encryption?: StorageEncryption
   ): FileStorage {
     assertMaxReadBytes(maxReadBytes);
 
     if (!existsSync(path)) {
+      // Derive the key (possibly slow, scrypt) before creating the file, so a
+      // bad key never leaves an empty file behind.
+      const cipher = encryption === undefined ? null
+        : "cipher" in encryption ? encryption.cipher
+        : RecordCipher.create(encryption.key, encryption.scrypt);
+      const header = encodeNewFileHeader(newFileFormatByte, cipher);
+
       const fd = openSync(path, "wx+");
-      const header = Buffer.alloc(FILE_HEADER_BYTES);
-      MAGIC_HEADER_BYTES.copy(header, 0);
-      header.writeUInt8(FORMAT_MAJOR_VERSION, MAGIC_HEADER_BYTES.byteLength);
-      header.writeUInt8(FORMAT_MINOR_VERSION, MAGIC_HEADER_BYTES.byteLength + 1);
-      header.writeUInt8(newFileFormatByte, MAGIC_HEADER_BYTES.byteLength + 2);
-      header.writeUInt8(SERIALIZATION_VERSION, MAGIC_HEADER_BYTES.byteLength + 3);
-      writeSync(fd, header, 0, header.length, 0);
-      return new FileStorage(fd, path, FILE_HEADER_BYTES, durability, newFileFormatByte, maxReadBytes);
+      writeAll(fd, header, 0);
+      return new FileStorage(fd, path, header.byteLength, durability, newFileFormatByte, maxReadBytes, cipher, header.byteLength);
     }
 
     const fd = openSync(path, "r+");
-    const header = Buffer.alloc(FILE_HEADER_BYTES);
-    const bytesRead = readSync(fd, header, 0, header.length, 0);
+    let header: ParsedFileHeader;
+    let cipher: RecordCipher | null;
 
-    if (bytesRead < FILE_HEADER_BYTES) {
+    try {
+      header = readFileHeader(fd, SUPPORTED_SERIALIZATION_FORMATS);
+      cipher = openFileCipher(path, header, encryption);
+    } catch (err) {
       closeSync(fd);
-      throw new Error(`Invalid Pocket DB file: header too short.`);
-    }
-
-    const magic = header.subarray(0, MAGIC_HEADER_BYTES.byteLength);
-
-    if (!magic.equals(MAGIC_HEADER_BYTES)) {
-      closeSync(fd);
-      throw new Error(`Invalid Pocket DB file: expected "${MAGIC_HEADER}" header.`);
-    }
-
-    const formatMajor = header.readUInt8(MAGIC_HEADER_BYTES.byteLength);
-
-    if (formatMajor !== FORMAT_MAJOR_VERSION) {
-      closeSync(fd);
-      throw new Error(`Unsupported Pocket DB format version: ${formatMajor}.`);
-    }
-
-    const serializationFormat = header.readUInt8(MAGIC_HEADER_BYTES.byteLength + 2);
-    const supportedFormats = new Set([SERIALIZATION_FORMAT, SERIALIZATION_FORMAT_BSON, SERIALIZATION_FORMAT_AMF3]);
-
-    if (!supportedFormats.has(serializationFormat)) {
-      closeSync(fd);
-      throw new Error(`Unsupported serialization format: ${String.fromCharCode(serializationFormat)}.`);
-    }
-
-    const serializationVersion = header.readUInt8(MAGIC_HEADER_BYTES.byteLength + 3);
-
-    if (serializationVersion !== SERIALIZATION_VERSION) {
-      closeSync(fd);
-      throw new Error(`Unsupported serialization version: ${serializationVersion}.`);
+      throw err;
     }
 
     const fileSize = fstatSync(fd).size;
-    return new FileStorage(fd, path, fileSize, durability, serializationFormat, maxReadBytes);
+    return new FileStorage(fd, path, fileSize, durability, header.serializationFormat, maxReadBytes, cipher, header.dataStart);
   }
 
   close(): void {
@@ -173,9 +244,14 @@ export class FileStorage {
     fsyncSync(this.fd);
   }
 
+  /**
+   * Appends one record at the end of the log and returns its offset. On an
+   * encrypted file the payload is sealed first (bound to its identifier and
+   * offset), so `payload` is always the plaintext.
+   */
   appendOperation(identifier: Buffer, payload: Buffer): number {
     const offset = this.currentOffset;
-    const record = encodeOperationRecord({ identifier, payload });
+    const record = encodeOperationRecord({ identifier, payload: this.sealPayload(identifier, payload, offset) });
 
     writeAll(this.fd, record, offset);
     this.currentOffset += record.byteLength;
@@ -185,6 +261,37 @@ export class FileStorage {
     }
 
     return offset;
+  }
+
+  /**
+   * Writes the record `identifier` + `payload` at `offset`, **in place**,
+   * without moving the end of the log. Used by in-place compaction on an
+   * encrypted file: a moved record must be sealed again for its new offset
+   * (its old seal is bound to the old one). The rewritten record has the same
+   * length as the original, since sealing adds a constant overhead.
+   *
+   * @param payload Plaintext payload (sealed here on an encrypted file).
+   * @returns The record's byte length on disk.
+   */
+  writeOperationAt(offset: number, identifier: Buffer, payload: Buffer): number {
+    const record = encodeOperationRecord({ identifier, payload: this.sealPayload(identifier, payload, offset) });
+    writeAll(this.fd, record, offset);
+    return record.byteLength;
+  }
+
+  /**
+   * Decrypts and authenticates the payload of a record read from disk at
+   * `offset`. Returns `payload` unchanged on a plain file.
+   *
+   * @throws Error when authentication fails (see {@link RecordCipher.open}).
+   */
+  openPayload(identifier: Buffer, payload: Buffer, offset: number): Buffer {
+    return this.cipher === null ? payload : this.cipher.open(identifier, payload, offset);
+  }
+
+  /** Seals `payload` for `offset` on an encrypted file; identity otherwise. */
+  private sealPayload(identifier: Buffer, payload: Buffer, offset: number): Buffer {
+    return this.cipher === null ? payload : this.cipher.seal(identifier, payload, offset);
   }
 
   /**
@@ -212,13 +319,21 @@ export class FileStorage {
       offset + OPERATION_HEADER_BYTES
     );
 
+    // Views, not copies: `record` was allocated for this call only and is
+    // never reused, so the payload can point into it (one copy fewer per read,
+    // plain or encrypted; on an encrypted file the decryption below makes the
+    // only copy).
     const checksumStart = OPERATION_HEADER_BYTES + payloadLength;
-    const operation = decodeOperationRecord(
+    const operation = decodeOperationRecordView(
       record.subarray(0, checksumStart),
       record.subarray(checksumStart)
     );
 
-    return { ...operation, byteLength };
+    return {
+      identifier: operation.identifier,
+      payload: this.openPayload(operation.identifier, operation.payload, offset),
+      byteLength
+    };
   }
 
   readRawBytes(offset: number, length: number): Buffer {
@@ -292,6 +407,11 @@ export class FileStorage {
    * A CRC mismatch on a record that is *not* the last one in the file is left
    * to throw — see [ADR 0019](../../docs/adr/0019-torn-tail-recovery-on-open.md).
    *
+   * **Encryption.** On an encrypted file each yielded payload is decrypted
+   * and authenticated (ADR 0025); an authentication failure throws, it is
+   * never treated as a torn tail. With `options.putIdentityOnly`, `put1`
+   * records only carry their peeked identity (see {@link ReadOperationsOptions}).
+   *
    * Every current consumer (`loadCollections`, `computeStorageStats`,
    * `compact`) already iterates with a plain `for...of` and never relied on
    * random access or `.length`, so this generator is a drop-in replacement
@@ -302,9 +422,13 @@ export class FileStorage {
    * next window refill without risk of the underlying window buffer changing
    * under them.
    */
-  *readOperations(chunkBytes: number = this.maxReadBytes): Generator<OperationRecord> {
+  *readOperations(
+    chunkBytes: number = this.maxReadBytes,
+    options: ReadOperationsOptions = {}
+  ): Generator<ScannedOperation> {
+    const peekIdentity = this.cipher !== null && options.putIdentityOnly === true;
     const end = this.currentOffset;
-    let fileOffset = FILE_HEADER_BYTES;
+    let fileOffset = this.dataStart;
     let window: Buffer<ArrayBufferLike> = Buffer.alloc(0);
 
     const fill = (minBytes: number): boolean => {
@@ -340,7 +464,10 @@ export class FileStorage {
       let operation: OperationRecord & { byteLength: number };
 
       try {
-        operation = readOperationFromBuffer(window, 0);
+        // On an encrypted file, parse views: the payload is decrypted (or its
+        // identity peeked) into a new buffer below, so copying the sealed
+        // bytes out of the window first would be wasted work.
+        operation = this.cipher === null ? readOperationFromBuffer(window, 0) : readOperationViewFromBuffer(window, 0);
       } catch (err) {
         // The record's full declared length made it to disk, but decoding it
         // failed (CRC32 mismatch) — still a torn write if it is the very
@@ -352,7 +479,21 @@ export class FileStorage {
         throw err;
       }
 
-      yield { ...operation, offset: fileOffset };
+      // Decrypted outside the try above: an authentication failure is never a
+      // torn write (the CRC32 of the sealed bytes was valid), so it must throw
+      // rather than truncate the record away.
+      if (this.cipher !== null) {
+        // The identifier is a view of the window: give callers their own copy.
+        operation.identifier = Buffer.from(operation.identifier);
+      }
+
+      if (peekIdentity && operation.identifier.equals(PUT_DOCUMENT_OPERATION)) {
+        operation.payload = this.cipher!.peekPrefix(operation.payload, PUT_IDENTITY_BYTES);
+        yield { ...operation, offset: fileOffset, identityOnly: true };
+      } else {
+        operation.payload = this.openPayload(operation.identifier, operation.payload, fileOffset);
+        yield { ...operation, offset: fileOffset };
+      }
 
       fileOffset += recordLength;
       window = window.subarray(recordLength);
@@ -371,6 +512,90 @@ export class FileStorage {
     this.tornTailRecovered = true;
     this.tornTailBytes = priorEnd - validOffset;
   }
+}
+
+/**
+ * Encodes the header of a new file: the 12-byte version 0 header for a plain
+ * file, or a version 1 header with an `ENC1` extension for an encrypted one.
+ * The `ENC1` key check authenticates the final header bytes, so the header is
+ * laid out once with a placeholder payload, its authenticated bytes taken
+ * (they never include the key-check nonce/tag/CRC), then the real payload is
+ * encoded in its place.
+ */
+function encodeNewFileHeader(serializationFormat: number, cipher: RecordCipher | null): Buffer {
+  if (cipher === null) {
+    return encodeFileHeader(serializationFormat).bytes;
+  }
+
+  const draft = encodeFileHeader(serializationFormat, [
+    { identifier: ENCRYPTION_EXTENSION_ID, payload: cipher.placeholderPayload() }
+  ]);
+  const authenticated = headerAuthenticatedData(
+    draft.bytes,
+    draft.payloadOffsets[0] + KEY_CHECK_NONCE_OFFSET,
+    KEY_CHECK_EXCLUDED_BYTES
+  );
+
+  return encodeFileHeader(serializationFormat, [
+    { identifier: ENCRYPTION_EXTENSION_ID, payload: cipher.extensionPayload(authenticated) }
+  ]).bytes;
+}
+
+/**
+ * Checks the header extensions of an existing file and opens its payload
+ * cipher, enforcing that the caller's key matches the file: an unknown
+ * critical extension is refused, an encrypted file needs a key, a plain file
+ * refuses one (silently opening it unencrypted would give a false sense of
+ * protection).
+ *
+ * @returns The cipher of an encrypted file, `null` for a plain one.
+ */
+function openFileCipher(
+  path: string,
+  header: ParsedFileHeader,
+  encryption: StorageEncryption | undefined
+): RecordCipher | null {
+  for (const extension of header.extensions) {
+    if (!KNOWN_HEADER_EXTENSIONS.has(extension.identifier) && isCriticalExtension(extension.identifier)) {
+      throw new Error(
+        `pocket-db: "${path}" requires header extension "${extension.identifier}", ` +
+        "which this version does not support."
+      );
+    }
+  }
+
+  const encryptionExtensions = header.extensions.filter((extension) => extension.identifier === ENCRYPTION_EXTENSION_ID);
+
+  if (encryptionExtensions.length > 1) {
+    throw new Error(`Invalid Pocket DB file: more than one ${ENCRYPTION_EXTENSION_ID} header extension.`);
+  }
+
+  const extension = encryptionExtensions[0];
+
+  if (extension === undefined) {
+    if (encryption !== undefined) {
+      throw new Error(
+        `pocket-db: "${path}" is not encrypted but an encryption key was given. ` +
+        "Use cloneToFile(path, { encryptionKey }) to write an encrypted copy."
+      );
+    }
+    return null;
+  }
+
+  if (encryption === undefined) {
+    throw new Error(`pocket-db: "${path}" is encrypted: pass the encryptionKey option to open it.`);
+  }
+
+  if (!("key" in encryption)) {
+    throw new Error("pocket-db: an existing encrypted file must be opened with a key, not a shared cipher.");
+  }
+
+  const authenticated = headerAuthenticatedData(
+    header.raw,
+    extension.payloadOffset + KEY_CHECK_NONCE_OFFSET,
+    KEY_CHECK_EXCLUDED_BYTES
+  );
+  return RecordCipher.fromExtension(extension.payload, encryption.key, authenticated);
 }
 
 function writeAll(fd: number, buffer: Buffer, position: number): void {

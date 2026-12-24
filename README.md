@@ -182,6 +182,7 @@ const db = pocketDb("./data.pdb", {
   durability: "strict",      // default: "relaxed"
   serialization: "bson",     // default: "json" — only applies when creating a new file
   maxReadBytes: 4 * 1024 * 1024, // default: 8MiB
+  encryptionKey: process.env.DB_PASSPHRASE, // optional: encrypt the file at rest
 });
 ```
 
@@ -208,6 +209,10 @@ Upper bound, in bytes, of a single read from the database file (default 8MiB). R
 
 When `true`, `open()` decodes every live document of the collections that have no index and fails on the first one that cannot be decoded (default `false`). `open()` always checks record CRCs and decodes the live documents of indexed collections (to build their indexes), but not those of unindexed collections. See `db.verify()` below for an on-demand check that returns a report.
 
+#### `encryptionKey`
+
+Encrypts the database file at rest: every record payload (documents, ids, collection names, index definitions) is sealed with AES-256-GCM, authenticated and bound to its position in the file. Pass a passphrase string (stretched with scrypt, about 0.3 s once per `open()`) or a 32-byte `Uint8Array` raw key (e.g. from the OS keychain, no stretching cost). A new file is created encrypted; an existing encrypted file needs the same key (`db.encrypted` tells which). Record types, sizes and count stay visible; losing the key loses the data. Convert or rotate with `cloneToFile(path, { encryptionKey })` (a key to encrypt or rotate, `null` to decrypt). Expect a few microseconds per record read or written. See [ADR 0025](docs/adr/0025-per-record-encryption-at-rest.md) (proposed).
+
 ### Database
 
 ```ts
@@ -215,7 +220,7 @@ db.collection(name: string): Collection
 db.getCollections(): string[]              // names of all registered collections
 db.existsCollection(name: string): boolean
 db.compact(): void                         // reclaim space from dead records
-db.cloneToFile(path, { overwrite? }): CloneResult // compacted copy to a new file (backup)
+db.cloneToFile(path, { overwrite?, encryptionKey? }): CloneResult // compacted copy to a new file (backup, encrypt/decrypt/rotate key)
 db.verify(options?): VerifyResult          // decode every live document, report invalid ones
 db.close(): void
 ```
@@ -454,7 +459,7 @@ const { path, sizeOnDisk } = db.cloneToFile("backup.pdb");           // refuses 
 db.cloneToFile("backup.pdb", { overwrite: true });                   // replace a previous backup
 ```
 
-The copy is written to a temporary file, fsynced, then renamed into place, so the destination never holds a partial backup. The source file itself, and a file currently opened by pocket-db, are always refused. For a raw byte-for-byte copy (dead records included), a plain `cp` of the `.pdb` file is faster.
+The copy is written to a temporary file, fsynced, then renamed into place, so the destination never holds a partial backup. `encryptionKey` changes the copy's encryption: a key encrypts it (or rotates the key of an encrypted database), `null` writes it in clear; omitted, the copy is encrypted like the source. The source file itself, and a file currently opened by pocket-db, are always refused. For a raw byte-for-byte copy (dead records included), a plain `cp` of the `.pdb` file is faster.
 
 ---
 

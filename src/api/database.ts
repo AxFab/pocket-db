@@ -12,7 +12,6 @@ import {
   DELETE_DOCUMENT_OPERATION,
   DROP_COLLECTION_OPERATION,
   DROP_INDEX_OPERATION,
-  FILE_HEADER_BYTES,
   HOLE_OPERATION,
   NEW_COLLECTION_OPERATION,
   PUT_DOCUMENT_OPERATION,
@@ -22,7 +21,8 @@ import {
 import { decodeDeleteDocumentPayload, decodePutDocumentIdentity } from "../storage/document-operation.js";
 import type { DocumentEncoder } from "../storage/encoding/document-encoder.js";
 import type { FileLock } from "../storage/file-lock.js";
-import { FileStorage } from "../storage/file-storage.js";
+import { FileStorage, type StorageEncryption } from "../storage/file-storage.js";
+import { assertEncryptionKey } from "../storage/encryption.js";
 import { decodeCreateIndexPayload, decodeDropIndexPayload } from "../storage/index-operation.js";
 import { decodeDropCollectionPayload } from "../storage/collection-operation.js";
 import type { OperationRecord } from "../storage/operation-record.js";
@@ -83,6 +83,10 @@ export class PocketDatabase implements Database {
 
   get recovered(): boolean {
     return this.storage.recovered;
+  }
+
+  get encrypted(): boolean {
+    return this.storage.encrypted;
   }
 
   getCollections(): string[] {
@@ -207,8 +211,10 @@ export class PocketDatabase implements Database {
   }
 
   compact(): void {
-    const operations = this.storage.readOperations();
-    let writeHead = FILE_HEADER_BYTES;
+    // Liveness only needs put1 identities: on an encrypted file, skip the
+    // full decryption of dead document versions (ADR 0025).
+    const operations = this.storage.readOperations(undefined, { putIdentityOnly: true });
+    let writeHead = this.storage.dataStart;
 
     for (const operation of operations) {
       const scanHead = operation.offset!;
@@ -219,8 +225,19 @@ export class PocketDatabase implements Database {
           // Copy the raw record bytes from their current position to writeHead.
           // writeHead <= scanHead is guaranteed by the forward pass, so we never
           // read from a position we have already overwritten.
-          const rawBytes = this.storage.readRawBytes(scanHead, byteLength);
-          this.storage.writeRawAt(writeHead, rawBytes);
+          if (this.storage.encrypted) {
+            // A sealed payload is bound to its offset (ADR 0025): seal the
+            // plaintext again for the new offset. Same length, fresh nonce.
+            // A put1 scanned identity-only is read (and authenticated) in
+            // full first; it is still intact, since writeHead < scanHead.
+            const payload = operation.identityOnly
+              ? this.storage.readOperationAtOffset(scanHead).payload
+              : operation.payload;
+            this.storage.writeOperationAt(writeHead, operation.identifier, payload);
+          } else {
+            const rawBytes = this.storage.readRawBytes(scanHead, byteLength);
+            this.storage.writeRawAt(writeHead, rawBytes);
+          }
 
           // Update the primary index offset for moved documents.
           if (operation.identifier.equals(PUT_DOCUMENT_OPERATION)) {
@@ -253,8 +270,16 @@ export class PocketDatabase implements Database {
       `.${basename(destination)}.clone-${randomBytes(6).toString("hex")}.tmp`
     );
     // Same serialization format as the source: payloads are copied as-is,
-    // never decoded and re-encoded (ADR 0014, "No format conversion").
-    const target = FileStorage.open(temporaryPath, "relaxed", this.storage.serializationFormat);
+    // never decoded and re-encoded (ADR 0014, "No format conversion"). On an
+    // encrypted source they are decrypted by `readOperations()` and sealed
+    // again by the target for their new offsets (ADR 0025).
+    const target = FileStorage.open(
+      temporaryPath,
+      "relaxed",
+      this.storage.serializationFormat,
+      this.storage.maxReadBytes,
+      this.cloneEncryption(options)
+    );
     let operationCount = 0;
     let closed = false;
 
@@ -289,6 +314,24 @@ export class PocketDatabase implements Database {
       unlinkSync(temporaryPath);
       throw error;
     }
+  }
+
+  /**
+   * Encryption of a {@link cloneToFile} target from `options.encryptionKey`:
+   * `undefined` keeps the source's (same key and salt, no key derivation),
+   * `null` writes a plain copy, a key writes a copy encrypted with that key
+   * (new salt) — which also encrypts a plain database or rotates the key.
+   */
+  private cloneEncryption(options: CloneOptions): StorageEncryption | undefined {
+    if (options.encryptionKey === undefined) {
+      return this.storage.cipher === null ? undefined : { cipher: this.storage.cipher };
+    }
+
+    if (options.encryptionKey === null) {
+      return undefined;
+    }
+
+    return { key: assertEncryptionKey(options.encryptionKey) };
   }
 
   close(): void {
@@ -383,7 +426,7 @@ export class PocketDatabase implements Database {
     const global = createEmptyStatsCore();
     const byCollection = new Map<string, StorageStatsCore>();
 
-    for (const operation of this.storage.readOperations()) {
+    for (const operation of this.storage.readOperations(undefined, { putIdentityOnly: true })) {
       const byteLength = operation.byteLength ?? 0;
       const live = this.shouldKeepOperation(operation);
 
@@ -462,7 +505,10 @@ export class PocketDatabase implements Database {
   private replayLog(): void {
     let transactionOperations: OperationRecord[] | null = null;
 
-    for (const operation of this.storage.readOperations()) {
+    // Replay only decodes put1 identities: on an encrypted file they are
+    // peeked without a full decryption; bodies are authenticated when read
+    // (index backfill, queries, verify) — ADR 0025.
+    for (const operation of this.storage.readOperations(undefined, { putIdentityOnly: true })) {
       if (operation.identifier.equals(TRANSACTION_BEGIN_OPERATION)) {
         if (transactionOperations !== null) {
           throw new Error("Invalid transaction operation: nested transaction begin.");

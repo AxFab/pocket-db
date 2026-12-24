@@ -11,6 +11,7 @@ export type {
   DatabaseStats,
   DeleteManyResult,
   DeleteOneResult,
+  EncryptionKey,
   DistinctOptions,
   DropIndexResult,
   DropResult,
