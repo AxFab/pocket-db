@@ -16,11 +16,12 @@ import {
 import { crc32 } from "../src/storage/crc32.js";
 import {
   assertEncryptionKey,
-  ENCRYPTED_FORMAT_FLAG,
-  ENCRYPTION_HEADER_BYTES,
+  ENCRYPTION_EXTENSION_BYTES,
+  ENCRYPTION_EXTENSION_ID,
   ENCRYPTION_OVERHEAD_BYTES,
   RecordCipher
 } from "../src/storage/encryption.js";
+import { FIRST_EXTENSION_OFFSET } from "../src/storage/file-header.js";
 import { FileStorage } from "../src/storage/file-storage.js";
 
 // Tests for at-rest encryption (ADR 0025).
@@ -44,18 +45,13 @@ function rawKey(): Buffer {
   return randomBytes(32);
 }
 
-/** Header bytes of a new encrypted file, for direct `RecordCipher` tests. */
-function encryptedFileHeader(): Buffer {
-  const header = Buffer.alloc(FILE_HEADER_BYTES);
-  MAGIC_HEADER_BYTES.copy(header, 0);
-  header.writeUInt8(ENCRYPTED_FORMAT_FLAG, MAGIC_HEADER_BYTES.byteLength);
-  return header;
-}
+/** Size of the header of a new encrypted file: 12 + dataStart (4) + ENC1 record (8 + 52 + 4). */
+const ENCRYPTED_HEADER_BYTES = FIRST_EXTENSION_OFFSET + OPERATION_HEADER_BYTES + ENCRYPTION_EXTENSION_BYTES + OPERATION_CRC32_BYTES;
 
 /** Start offsets and lengths of every record of an encrypted database file. */
 function recordSpans(file: Buffer): Array<{ offset: number; length: number; identifier: string }> {
   const spans: Array<{ offset: number; length: number; identifier: string }> = [];
-  let offset = FILE_HEADER_BYTES + ENCRYPTION_HEADER_BYTES;
+  let offset = file.readUInt32BE(FILE_HEADER_BYTES); // dataStart of the version 1 header
 
   while (offset < file.length) {
     const payloadLength = file.readUInt32BE(offset + OPERATION_IDENTIFIER_BYTES);
@@ -80,7 +76,7 @@ function byId<T extends { _id?: unknown }>(documents: T[]): T[] {
 
 describe("RecordCipher", () => {
   it("seals and opens a payload, adding a constant 28-byte overhead", () => {
-    const cipher = RecordCipher.create(encryptedFileHeader(), rawKey());
+    const cipher = RecordCipher.create(rawKey());
     const payload = Buffer.from("hello, encrypted pocket-db");
     const sealed = cipher.seal(PUT_DOCUMENT_OPERATION, payload, 1024);
 
@@ -91,7 +87,7 @@ describe("RecordCipher", () => {
   });
 
   it("seals an empty payload (txnb/txnc records)", () => {
-    const cipher = RecordCipher.create(encryptedFileHeader(), rawKey());
+    const cipher = RecordCipher.create(rawKey());
     const sealed = cipher.seal(Buffer.from("txnb"), Buffer.alloc(0), 64);
 
     assert.equal(sealed.byteLength, ENCRYPTION_OVERHEAD_BYTES);
@@ -99,7 +95,7 @@ describe("RecordCipher", () => {
   });
 
   it("uses a fresh nonce for every seal, so equal plaintexts never give equal ciphertexts", () => {
-    const cipher = RecordCipher.create(encryptedFileHeader(), rawKey());
+    const cipher = RecordCipher.create(rawKey());
     const payload = Buffer.from("same record name, again and again");
     const nonces = new Set<string>();
 
@@ -112,7 +108,7 @@ describe("RecordCipher", () => {
   });
 
   it("refuses a payload opened at another offset, under another identifier, or modified", () => {
-    const cipher = RecordCipher.create(encryptedFileHeader(), rawKey());
+    const cipher = RecordCipher.create(rawKey());
     const sealed = cipher.seal(PUT_DOCUMENT_OPERATION, Buffer.from("payload"), 4096);
     const flipped = Buffer.from(sealed);
     flipped[14] ^= 0x01;
@@ -123,22 +119,25 @@ describe("RecordCipher", () => {
     assert.throws(() => cipher.open(PUT_DOCUMENT_OPERATION, Buffer.alloc(10), 4096), /too short/);
   });
 
-  it("re-derives the same key from the header block, and rejects a wrong key or a tampered salt", () => {
-    const header = encryptedFileHeader();
+  it("re-derives the same key from the ENC1 payload, and rejects a wrong key, a tampered salt or other header bytes", () => {
     const key = rawKey();
-    const cipher = RecordCipher.create(header, key);
-    const reopened = RecordCipher.fromHeader(header, cipher.headerBlock, key);
+    const authenticated = Buffer.from("header bytes covered by the key check");
+    const cipher = RecordCipher.create(key);
+    const payload = cipher.extensionPayload(authenticated);
+    const reopened = RecordCipher.fromExtension(payload, key, authenticated);
 
+    assert.equal(payload.byteLength, ENCRYPTION_EXTENSION_BYTES);
     assert.equal(reopened.hasSameKey(cipher), true);
-    assert.throws(() => RecordCipher.fromHeader(header, cipher.headerBlock, rawKey()), /invalid encryption key/);
+    assert.throws(() => RecordCipher.fromExtension(payload, rawKey(), authenticated), /invalid encryption key/);
+    assert.throws(() => RecordCipher.fromExtension(payload, key, Buffer.from("other header bytes")), /invalid encryption key/);
 
-    const tampered = Buffer.from(cipher.headerBlock);
+    const tampered = Buffer.from(payload);
     tampered[10] ^= 0xff; // inside the salt
-    assert.throws(() => RecordCipher.fromHeader(header, tampered, key), /invalid encryption key/);
+    assert.throws(() => RecordCipher.fromExtension(tampered, key, authenticated), /invalid encryption key/);
   });
 
   it("peeks the first plaintext bytes without a full decryption", () => {
-    const cipher = RecordCipher.create(encryptedFileHeader(), rawKey());
+    const cipher = RecordCipher.create(rawKey());
     const payload = Buffer.from("0123456789abcdef-and-a-long-document-body");
     const sealed = cipher.seal(PUT_DOCUMENT_OPERATION, payload, 64);
 
@@ -193,13 +192,28 @@ describe("encrypted database — round trip", () => {
     reopened.close();
   });
 
-  it("marks the header so versions without encryption support refuse the file", () => {
-    const path = join(createTempDirectory(), "flag.pdb");
+  it("writes a version 1 header with a critical ENC1 extension, so older versions refuse the file", () => {
+    const path = join(createTempDirectory(), "header.pdb");
     pocketDb(path, { encryptionKey: rawKey() }).close();
     const raw = readFileSync(path);
 
-    assert.equal(raw.length, FILE_HEADER_BYTES + ENCRYPTION_HEADER_BYTES);
-    assert.equal(raw[MAGIC_HEADER_BYTES.byteLength] & ENCRYPTED_FORMAT_FLAG, ENCRYPTED_FORMAT_FLAG);
+    assert.equal(raw.length, ENCRYPTED_HEADER_BYTES);
+    assert.equal(raw[MAGIC_HEADER_BYTES.byteLength], 1, "format major 1: refused by versions that only know 0");
+    assert.equal(raw.readUInt32BE(FILE_HEADER_BYTES), ENCRYPTED_HEADER_BYTES, "dataStart");
+    assert.equal(raw.toString("latin1", FIRST_EXTENSION_OFFSET, FIRST_EXTENSION_OFFSET + 4), ENCRYPTION_EXTENSION_ID);
+  });
+
+  it("detects tampering with any header byte through the key check", () => {
+    const path = join(createTempDirectory(), "header-tamper.pdb");
+    const key = rawKey();
+    pocketDb(path, { encryptionKey: key }).close();
+    const raw = readFileSync(path);
+
+    // Change the serialization format byte ('j' -> 'b'): no CRC covers the
+    // 12-byte prefix, but the key check does.
+    raw[MAGIC_HEADER_BYTES.byteLength + 2] = "b".charCodeAt(0);
+    writeFileSync(path, raw);
+    assert.throws(() => pocketDb(path, { encryptionKey: key }), /invalid encryption key/);
   });
 
   it("works with the BSON serialization", () => {
@@ -228,7 +242,7 @@ describe("encrypted database — round trip", () => {
     reopened.close();
   });
 
-  it("keeps the 64-byte header out of the stats byte counters", () => {
+  it("keeps the 80-byte header out of the stats byte counters", () => {
     const path = join(createTempDirectory(), "stats.pdb");
     const db = pocketDb(path, { encryptionKey: rawKey() });
     const c = db.collection("c");
@@ -236,7 +250,7 @@ describe("encrypted database — round trip", () => {
     c.updateOne(insertedIds[0], { $set: { a: 10 } });
     const stats = db.stats();
 
-    assert.equal(stats.sizeOnDisk, FILE_HEADER_BYTES + ENCRYPTION_HEADER_BYTES + stats.liveBytes + stats.deadBytes);
+    assert.equal(stats.sizeOnDisk, ENCRYPTED_HEADER_BYTES + stats.liveBytes + stats.deadBytes);
     db.close();
   });
 });

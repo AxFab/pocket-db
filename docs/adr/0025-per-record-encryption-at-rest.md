@@ -111,23 +111,51 @@ long before 2^32. A future version can make this automatic (see Follow-ups).
 - a **32-byte `Uint8Array`** is a raw key (OS keychain, KMS,
   `randomBytes(32)`), expanded with **HKDF-SHA256**: no stretching cost.
 
-The KDF id, its parameters and a random **16-byte salt** are stored in a
-52-byte encryption header right after the 12-byte file header, followed by a
-**key check** (a GCM tag over an empty plaintext whose AAD is the file header
-and the KDF parameters). The key check gives a clear "invalid encryption key"
-at `open()` instead of a failure on the first record, and authenticates the
-KDF parameters and salt. Records start at offset 64 instead of 12.
+The KDF id, its parameters and a random **16-byte salt** are stored in the
+`ENC1` header extension (section 4), followed by a **key check**: a GCM tag
+over an empty plaintext whose AAD is the whole file header, except the
+key-check nonce, tag and the `ENC1` CRC32 that depends on them. The key check
+gives a clear "invalid encryption key" at `open()` instead of a failure on
+the first record, and authenticates every header byte: KDF parameters, salt,
+`dataStart` and any other header extension.
 
 Argon2id would be the preferred password KDF, but `node:crypto` only has it
 from Node 24.7; the KDF id byte leaves room to add it later without
 breaking existing files.
 
-### 4. Encrypted files are refused by older versions
+### 4. An extensible header (format major 1) with critical and ancillary extensions
 
-The high bit of the file header's major-version byte marks an encrypted file
-(`0x80 | major`). Older versions compare the whole byte with their major
-version and fail with "Unsupported Pocket DB format version: 128" instead of
-misreading sealed payloads. Plain files are byte-for-byte unchanged.
+Rather than spending a header bit per feature, a file that needs extra
+header data gets a **version 1 header**: the same 12-byte prefix with format
+major `1`, a 4-byte `dataStart` (offset of the first record), then **header
+extensions** up to `dataStart`. Each extension reuses the record envelope
+(`[identifier][length][payload][crc32]`), so it is self-delimiting and
+CRC-checked like a record.
+
+The **case of the identifier's first letter** says what a reader that does
+not know an extension must do (as PNG does for its chunks):
+
+- **uppercase = critical**: the file cannot be read correctly without it,
+  so an unknown one fails `open()` ("requires header extension …");
+- **lowercase = ancillary**: safe to ignore, an unknown one is skipped.
+
+Encryption is the critical extension **`ENC1`**. It encrypts the records
+only: header extensions always stay in clear (the salt and KDF parameters
+must be readable before the key is known), and on an encrypted file the key
+check authenticates them. Later features can add extensions without a new
+format version: compression (critical), a pointer to an index snapshot or
+creator metadata (ancillary). `cloneToFile()` writes only the extensions it
+knows; unknown ancillary ones are not copied.
+
+Compatibility:
+
+- **plain files keep the 12-byte version 0 header**, byte for byte, so every
+  existing pocket-db version still opens them;
+- versions that predate the extended header refuse every version 1 file
+  ("Unsupported Pocket DB format version: 1"), which is exactly what an
+  encrypted file needs;
+- versions that know version 1 open any future file whose critical
+  extensions they understand, whatever ancillary extensions it carries.
 
 Key handling at open is strict: an encrypted file without a key fails, a
 wrong key fails with "invalid encryption key", and **a key given for an
@@ -210,20 +238,44 @@ Losing the key loses the data: there is no recovery mechanism, by design.
 
 `npm run bench:encryption --workspace benchmarks`, 50,000 documents of about
 250 bytes, an indexed collection, raw key, Node 22, Linux container (4 vCPU),
-median of 5 runs:
+median of 7 runs, averaged over two passes (the container is noisy: expect
+±10–15% between passes):
 
 | Case | Plain | Encrypted | Overhead |
 |------|------:|----------:|---------:|
-| `insertOne` x10,000 | 89 ms | 177 ms | +98% (~9 µs/write) |
-| `insertMany` (50,000) | 350 ms | 703 ms | +101% (~7 µs/doc) |
-| `open()` (replay + index backfill) | 228 ms | 565 ms | +148% |
-| `findOne` by `_id` x5,000 | 30 ms | 50 ms | +68% (~4 µs/read) |
-| Indexed range (~1,700 docs) | 3.7 ms | 6.9 ms | +85% |
-| Full scan `find({}).toArray()` | 110 ms | 317 ms | +187% |
-| `compact()` (1/3 updated) | 351 ms | 1,511 ms | +330% |
-| `cloneToFile()` | 307 ms | 1,035 ms | +237% |
-| File size | 14.3 MiB | 15.6 MiB | +9% (28 B/record + 52 B header) |
+| `insertOne` x10,000 | 44 ms | 104 ms | +138% (~6 µs/write) |
+| `insertMany` (50,000) | 230 ms | 545 ms | +137% (~6 µs/doc) |
+| `open()` (replay + index backfill) | 273 ms | 517 ms | +89% |
+| `findOne` by `_id` x5,000 | 30 ms | 51 ms | +71% (~4 µs/read) |
+| Indexed range (~1,700 docs) | 4.8 ms | 8.8 ms | +83% |
+| Full scan `find({}).toArray()` | 124 ms | 325 ms | +160% |
+| `compact()` (1/3 updated) | 451 ms | 1,376 ms | +205% |
+| `cloneToFile()` | 201 ms | 634 ms | +215% |
+| File size | 14.3 MiB | 15.6 MiB | +9% (28 B/record + 68 B of header) |
 | `open()` with a passphrase | | +300 ms | scrypt, once per open |
+
+**Copies removed from the read and write paths.** Sealed payloads are now
+decrypted straight from the read window (or from the single-record buffer)
+instead of being copied out first, single-record reads return a view of their
+own buffer on plain files too, and `encodeOperationRecord` builds a record in
+one buffer instead of two. Measured against the first prototype on the same
+machine (median of 7, two to three passes each), in absolute time:
+
+| Case | Before (plain / encrypted) | After (plain / encrypted) |
+|------|---------------------------:|--------------------------:|
+| `insertOne` x10,000 | 77 / 155 ms | 44 / 104 ms |
+| `insertMany` (50,000) | 321 / 679 ms | 230 / 545 ms |
+| Indexed range | 5.1 / 13.9 ms | 4.8 / 8.8 ms |
+| `cloneToFile()` | 311 / 929 ms | 201 / 634 ms |
+| `open()`, `findOne`, full scan, `compact()` | | unchanged within noise |
+
+Writes and clones gain 20–40% on **both** plain and encrypted files (the
+double copy in `encodeOperationRecord` was there before encryption), so the
+*relative* write overhead of encryption looks higher than in the first
+prototype although every encrypted case is as fast or faster in absolute
+terms. Reads are dominated by the per-record cipher setup, so removing one
+memcpy per record barely shows on small documents; it matters more for large
+ones and for GC pressure.
 
 The cost is almost entirely a fixed **4–7 µs per record** for creating a
 `node:crypto` GCM cipher object, not the AES throughput (12 MiB of AES-GCM
@@ -251,8 +303,10 @@ The same comparison runs in the cross-engine suite as the
 - An authentication failure surfaces as an error on the read that hit it
   (or at `open()` for non-document records and indexed collections), like
   a CRC mismatch on a plain file; `verify()` reports it per document.
-- The file format gains an optional 52-byte header and a flag bit; plain
-  files are unchanged and old versions refuse encrypted files cleanly.
+- The file format gains an extensible version 1 header (`dataStart` +
+  critical/ancillary extensions; 80 bytes for an encrypted file). Plain files
+  are unchanged, old versions refuse encrypted files cleanly, and later
+  features can add header data without a new format version.
 
 ## Alternatives Considered
 
@@ -273,6 +327,10 @@ The same comparison runs in the cross-engine suite as the
 - **Leave `put1` identities in clear for a faster replay**: rejected in
   favour of the peek (section 6), which costs about the same without leaking
   document ids (and their embedded creation timestamps).
+- **A flag bit in the format major byte** (`0x80 | major`, the first
+  prototype): rejected for the extensible header of section 4. A bit per
+  feature runs out quickly, carries no parameters, and cannot say whether an
+  older reader may safely ignore the feature.
 - **ChaCha20-Poly1305**: equivalent security and also in `node:crypto`,
   faster only on CPUs without AES instructions (rare among Pocket DB's
   targets). The cipher id byte leaves room to add it.
@@ -287,5 +345,3 @@ The same comparison runs in the cross-engine suite as the
 - Argon2id KDF where `crypto.argon2Sync` exists.
 - `compact({ encryptionKey })` for in-place rotation (needs the whole file
   re-sealed, as with a clone, so the gain over `cloneToFile()` is small).
-- Fewer copies on the read path (decrypt straight from the read window
-  instead of copying the sealed payload first).

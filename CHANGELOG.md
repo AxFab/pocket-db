@@ -19,8 +19,10 @@ See [ROADMAP.md](ROADMAP.md) for planned features.
   record identifier and offset authenticated as AAD, CRC32 still over the stored bytes
   so torn-tail recovery works without the key. The key is a passphrase (scrypt
   N=2^17, r=8, p=1) or a raw 32-byte key (HKDF-SHA256), with a random salt and a key
-  check in a new 52-byte encryption header; encrypted files set the high bit of the
-  format major byte so older versions refuse them. `compact()` re-seals moved records;
+  check in the critical `ENC1` extension of a new **extensible file header** (format
+  major 1: `dataStart` + header extensions, uppercase identifier = critical, lowercase
+  = ancillary and skipped when unknown). Plain files keep the 12-byte version 0 header,
+  and older versions refuse encrypted files. `compact()` re-seals moved records;
   `cloneToFile(path, { encryptionKey })` encrypts, decrypts (`null`) or rotates the
   key. `Database.encrypted` reports the mode. Plain files are unchanged. New
   benchmark: `npm run bench:encryption --workspace benchmarks`, and a

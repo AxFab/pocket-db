@@ -12,7 +12,7 @@
  *   range query (windowed reads of scattered records) and a full scan;
  * - **maintenance**: in-place `compact()` (moved records are sealed again)
  *   and `cloneToFile()`;
- * - **file size** (28 bytes of nonce + tag per record, plus a 52-byte header).
+ * - **file size** (28 bytes of nonce + tag per record, plus 68 bytes of header).
  *
  * It also reports the one-time cost of opening with a passphrase (scrypt,
  * N=2^17, r=8, p=1), separately, since it does not depend on the data.

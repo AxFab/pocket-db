@@ -1,5 +1,5 @@
 import { OPERATION_CRC32_BYTES, OPERATION_HEADER_BYTES, OPERATION_IDENTIFIER_BYTES } from "./constants.js";
-import { readOperationFromBuffer, type OperationRecord } from "./operation-record.js";
+import { readOperationFromBuffer, readOperationViewFromBuffer, type OperationRecord } from "./operation-record.js";
 
 /**
  * Default upper bound, in bytes, of a single read window (and of the replay
@@ -42,6 +42,12 @@ export interface RecordSource {
    * doubles) returns raw payloads as they are.
    */
   openPayload?(identifier: Buffer, payload: Buffer, offset: number): Buffer;
+  /**
+   * `true` when {@link openPayload} decrypts, i.e. always returns a new
+   * buffer: the reader then parses records as views of its scratch buffer
+   * and lets decryption make the only copy of each payload.
+   */
+  readonly encrypted?: boolean;
 }
 
 /**
@@ -152,6 +158,15 @@ export class WindowedRecordReader {
 
     if (relative + recordLength > this.window.length) {
       return null;
+    }
+
+    if (this.source.encrypted === true && this.source.openPayload !== undefined) {
+      // Decrypt straight from the scratch buffer: the plaintext is a new
+      // buffer, so the sealed bytes need no copy of their own. The 4-byte
+      // identifier is copied, since the scratch buffer is reused.
+      const view = readOperationViewFromBuffer(this.window, relative);
+      const identifier = Buffer.from(view.identifier);
+      return { identifier, payload: this.source.openPayload(identifier, view.payload, offset), offset };
     }
 
     const record = readOperationFromBuffer(this.window, relative);

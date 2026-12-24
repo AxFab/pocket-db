@@ -151,8 +151,8 @@ export interface VerifyResult {
 /**
  * Byte and record counters shared by {@link DatabaseStats} and
  * {@link CollectionStats}. Produced by a single forward scan of the operation
- * log. `liveBytes + deadBytes` covers every record (the file header, and
- * the 52-byte encryption header of an encrypted file, are not counted here).
+ * log. `liveBytes + deadBytes` covers every record (the file header, with
+ * its extensions on an extended-header file, is not counted here).
  */
 /** Options of {@link Database.cloneToFile}. */
 export interface CloneOptions {

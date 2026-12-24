@@ -28,9 +28,12 @@ import {
  * payload, so torn-write detection works exactly as for plain files.
  *
  * The data key is derived once per open from the caller's key material and a
- * random 16-byte salt stored in the file's encryption header (see
- * {@link ENCRYPTION_HEADER_BYTES}): scrypt for passphrases (strings), HKDF-SHA256
- * for raw 32-byte keys.
+ * random 16-byte salt stored in the file's `ENC1` header extension (see
+ * {@link ENCRYPTION_EXTENSION_BYTES}): scrypt for passphrases (strings),
+ * HKDF-SHA256 for raw 32-byte keys. `ENC1` encrypts the records only: the
+ * header itself (including the extension) stays in clear, so the salt and
+ * KDF parameters can be read before the key is known, but every header byte
+ * is authenticated by the key check.
  */
 
 /** Size of the random nonce prefixed to every sealed payload (GCM standard 96 bits). */
@@ -49,12 +52,12 @@ export const ENCRYPTION_SALT_BYTES = 16;
 export const ENCRYPTION_KEY_BYTES = 32;
 
 /**
- * High bit of the file header's major-version byte, set on encrypted files.
- * Pocket DB versions without encryption support compare the whole byte with
- * their major version and refuse the file ("Unsupported Pocket DB format
- * version: 128") instead of misreading sealed payloads as documents.
+ * Identifier of the header extension that marks an encrypted file and holds
+ * its key derivation parameters. Uppercase first letter: **critical** — a
+ * reader that does not know it must refuse the file rather than read sealed
+ * payloads as documents.
  */
-export const ENCRYPTED_FORMAT_FLAG = 0x80;
+export const ENCRYPTION_EXTENSION_ID = "ENC1";
 
 /** Cipher identifier stored in the encryption header: AES-256-GCM. */
 export const CIPHER_AES_256_GCM = 1;
@@ -74,8 +77,7 @@ export const DEFAULT_SCRYPT_R = 8;
 export const DEFAULT_SCRYPT_P = 1;
 
 /**
- * Size of the encryption header that follows the 12-byte file header on an
- * encrypted file. Layout (all fields fixed-size):
+ * Size of the `ENC1` header extension payload. Layout (all fields fixed-size):
  *
  * | Offset | Size | Field |
  * |-------:|-----:|-------|
@@ -90,15 +92,23 @@ export const DEFAULT_SCRYPT_P = 1;
  * | 36     | 16   | key-check tag |
  *
  * The key check is an AES-GCM encryption of an empty plaintext whose AAD is
- * the 12-byte file header plus bytes `[0, 24)` of this block: it tells a wrong
- * key apart from corruption at open time, and authenticates the KDF
- * parameters and the salt (tampering with them makes the key check fail).
+ * the whole file header except the key-check nonce, tag and the CRC32 that
+ * follows them (see `headerAuthenticatedData` in `file-header.ts`). It tells a
+ * wrong key apart from corruption at open time, and authenticates every
+ * header byte: the KDF parameters, the salt, `dataStart` and every other
+ * header extension, critical or ancillary.
  */
-export const ENCRYPTION_HEADER_BYTES = 52;
+export const ENCRYPTION_EXTENSION_BYTES = 52;
 
-const KEY_CHECK_AAD_PARAMS_BYTES = 24;
-const KEY_CHECK_NONCE_OFFSET = 24;
+/** Offset of the key-check nonce inside the `ENC1` payload. */
+export const KEY_CHECK_NONCE_OFFSET = 24;
 const KEY_CHECK_TAG_OFFSET = KEY_CHECK_NONCE_OFFSET + ENCRYPTION_NONCE_BYTES;
+/**
+ * Bytes of the `ENC1` record left out of the key check's AAD, starting at the
+ * key-check nonce: nonce (12) + tag (16) + the record's CRC32 (4), which
+ * depends on the tag.
+ */
+export const KEY_CHECK_EXCLUDED_BYTES = ENCRYPTION_NONCE_BYTES + ENCRYPTION_TAG_BYTES + 4;
 const HKDF_INFO = Buffer.from("pocket-db/aes-256-gcm/v1", "utf8");
 /** Nonces are drawn from a pre-filled random pool of this many nonces. */
 const NONCE_POOL_NONCES = 1024;
@@ -180,10 +190,10 @@ function deriveDataKey(key: EncryptionKey, kdfId: number, salt: Buffer, scrypt: 
 /**
  * Seals and opens record payloads of one encrypted file with AES-256-GCM.
  *
- * Holds the derived data key and the encryption header block of the file it
- * was created for. A cipher can be shared with a new file
- * (`cloneToFile()` keeping the same key): {@link headerBlock} is then copied
- * as-is into the new file's header.
+ * Holds the derived data key and the KDF parameters + salt it came from. A
+ * cipher can be shared with a new file (`cloneToFile()` keeping the same key,
+ * without a new key derivation): {@link extensionPayload} then writes the same
+ * parameters and salt with a key check computed for the new file's header.
  */
 export class RecordCipher {
   private readonly aad = Buffer.alloc(12);
@@ -195,96 +205,115 @@ export class RecordCipher {
 
   private constructor(
     private readonly key: Buffer,
-    /** The 52-byte encryption header block of the file (see {@link ENCRYPTION_HEADER_BYTES}). */
-    readonly headerBlock: Buffer
+    /** Bytes `[0, 24)` of the `ENC1` payload: cipher id, KDF id and parameters, salt. */
+    private readonly parameters: Buffer
   ) {}
 
   /**
-   * Creates the cipher of a **new** encrypted file: draws a random salt,
-   * derives the data key and builds the encryption header block (with its
-   * key check) for `fileHeader`.
+   * Creates the cipher of a **new** encrypted file: draws a random salt and
+   * derives the data key. Write its header extension with
+   * {@link extensionPayload} once the header layout is known.
    *
-   * @param fileHeader 12-byte file header the block will follow (encrypted flag already set).
-   * @param key        Caller's key material.
-   * @param scrypt     Scrypt cost for passphrases (defaults to the OWASP minimum).
+   * @param key    Caller's key material.
+   * @param scrypt Scrypt cost for passphrases (defaults to the OWASP minimum).
    */
   static create(
-    fileHeader: Buffer,
     key: EncryptionKey,
     scrypt: ScryptParameters = { logN: DEFAULT_SCRYPT_LOG_N, r: DEFAULT_SCRYPT_R, p: DEFAULT_SCRYPT_P }
   ): RecordCipher {
     assertEncryptionKey(key);
     const kdfId = typeof key === "string" ? KDF_SCRYPT : KDF_HKDF_SHA256;
-    const block = Buffer.alloc(ENCRYPTION_HEADER_BYTES);
+    const parameters = Buffer.alloc(KEY_CHECK_NONCE_OFFSET);
 
-    block.writeUInt8(CIPHER_AES_256_GCM, 0);
-    block.writeUInt8(kdfId, 1);
+    parameters.writeUInt8(CIPHER_AES_256_GCM, 0);
+    parameters.writeUInt8(kdfId, 1);
     if (kdfId === KDF_SCRYPT) {
-      block.writeUInt8(scrypt.logN, 2);
-      block.writeUInt8(scrypt.r, 3);
-      block.writeUInt8(scrypt.p, 4);
+      parameters.writeUInt8(scrypt.logN, 2);
+      parameters.writeUInt8(scrypt.r, 3);
+      parameters.writeUInt8(scrypt.p, 4);
     }
-    randomFillSync(block, 8, ENCRYPTION_SALT_BYTES);
+    randomFillSync(parameters, 8, ENCRYPTION_SALT_BYTES);
 
-    const salt = block.subarray(8, 8 + ENCRYPTION_SALT_BYTES);
-    const dataKey = deriveDataKey(key, kdfId, salt, scrypt);
-    const nonce = randomBytes(ENCRYPTION_NONCE_BYTES);
-    const cipher = createCipheriv("aes-256-gcm", dataKey, nonce);
-
-    cipher.setAAD(keyCheckAad(fileHeader, block));
-    cipher.final();
-    nonce.copy(block, KEY_CHECK_NONCE_OFFSET);
-    cipher.getAuthTag().copy(block, KEY_CHECK_TAG_OFFSET);
-
-    return new RecordCipher(dataKey, block);
+    const salt = parameters.subarray(8, 8 + ENCRYPTION_SALT_BYTES);
+    return new RecordCipher(deriveDataKey(key, kdfId, salt, scrypt), parameters);
   }
 
   /**
-   * Opens the cipher of an **existing** encrypted file: derives the data key
-   * from `key` and the stored salt, then verifies the key check.
+   * Opens the cipher of an **existing** encrypted file from its `ENC1`
+   * payload: derives the data key from `key` and the stored salt, then
+   * verifies the key check against the file's header.
    *
-   * @param fileHeader 12-byte file header.
-   * @param block      52-byte encryption header block read from the file.
-   * @param key        Caller's key material.
+   * @param payload           `ENC1` payload read from the file.
+   * @param key               Caller's key material.
+   * @param authenticatedData Header bytes covered by the key check
+   *   (`headerAuthenticatedData`).
    * @throws Error "invalid encryption key" when the key check fails (wrong
    *   key, or a tampered header), or on an unsupported cipher/KDF.
    */
-  static fromHeader(fileHeader: Buffer, block: Buffer, key: EncryptionKey): RecordCipher {
+  static fromExtension(payload: Buffer, key: EncryptionKey, authenticatedData: Buffer): RecordCipher {
     assertEncryptionKey(key);
 
-    if (block.byteLength !== ENCRYPTION_HEADER_BYTES) {
-      throw new Error("Invalid Pocket DB file: encryption header too short.");
+    if (payload.byteLength !== ENCRYPTION_EXTENSION_BYTES) {
+      throw new Error(`Invalid Pocket DB file: ${ENCRYPTION_EXTENSION_ID} header extension has a wrong size.`);
     }
 
-    const cipherId = block.readUInt8(0);
+    const cipherId = payload.readUInt8(0);
     if (cipherId !== CIPHER_AES_256_GCM) {
       throw new Error(`pocket-db: unsupported cipher id ${cipherId}.`);
     }
 
-    const kdfId = block.readUInt8(1);
-    const scrypt = { logN: block.readUInt8(2), r: block.readUInt8(3), p: block.readUInt8(4) };
+    const kdfId = payload.readUInt8(1);
+    const scrypt = { logN: payload.readUInt8(2), r: payload.readUInt8(3), p: payload.readUInt8(4) };
     if (kdfId === KDF_SCRYPT && (scrypt.logN < 1 || scrypt.logN > 30 || scrypt.r < 1 || scrypt.p < 1)) {
       throw new Error("Invalid Pocket DB file: invalid scrypt parameters in the encryption header.");
     }
 
-    const salt = block.subarray(8, 8 + ENCRYPTION_SALT_BYTES);
+    const salt = payload.subarray(8, 8 + ENCRYPTION_SALT_BYTES);
     const dataKey = deriveDataKey(key, kdfId, salt, scrypt);
     const decipher = createDecipheriv(
       "aes-256-gcm",
       dataKey,
-      block.subarray(KEY_CHECK_NONCE_OFFSET, KEY_CHECK_NONCE_OFFSET + ENCRYPTION_NONCE_BYTES)
+      payload.subarray(KEY_CHECK_NONCE_OFFSET, KEY_CHECK_NONCE_OFFSET + ENCRYPTION_NONCE_BYTES)
     );
 
-    decipher.setAAD(keyCheckAad(fileHeader, block));
-    decipher.setAuthTag(block.subarray(KEY_CHECK_TAG_OFFSET, KEY_CHECK_TAG_OFFSET + ENCRYPTION_TAG_BYTES));
+    decipher.setAAD(authenticatedData);
+    decipher.setAuthTag(payload.subarray(KEY_CHECK_TAG_OFFSET, KEY_CHECK_TAG_OFFSET + ENCRYPTION_TAG_BYTES));
 
     try {
       decipher.final();
     } catch {
-      throw new Error("pocket-db: invalid encryption key (or tampered encryption header).");
+      throw new Error("pocket-db: invalid encryption key (or tampered file header).");
     }
 
-    return new RecordCipher(dataKey, Buffer.from(block));
+    return new RecordCipher(dataKey, Buffer.from(payload.subarray(0, KEY_CHECK_NONCE_OFFSET)));
+  }
+
+  /**
+   * Builds the `ENC1` header extension payload for a file whose header bytes
+   * covered by the key check are `authenticatedData`: parameters and salt,
+   * then a fresh key-check nonce and tag. The excluded bytes (nonce, tag,
+   * CRC32) never influence `authenticatedData`, so a header can be encoded
+   * once with a placeholder payload, its authenticated data taken, and the
+   * real payload written in place.
+   */
+  extensionPayload(authenticatedData: Buffer): Buffer {
+    const payload = Buffer.alloc(ENCRYPTION_EXTENSION_BYTES);
+    const nonce = randomBytes(ENCRYPTION_NONCE_BYTES);
+    const cipher = createCipheriv("aes-256-gcm", this.key, nonce);
+
+    this.parameters.copy(payload, 0);
+    cipher.setAAD(authenticatedData);
+    cipher.final();
+    nonce.copy(payload, KEY_CHECK_NONCE_OFFSET);
+    cipher.getAuthTag().copy(payload, KEY_CHECK_TAG_OFFSET);
+    return payload;
+  }
+
+  /** Placeholder `ENC1` payload (parameters and salt, zero key check) used to lay out a header. */
+  placeholderPayload(): Buffer {
+    const payload = Buffer.alloc(ENCRYPTION_EXTENSION_BYTES);
+    this.parameters.copy(payload, 0);
+    return payload;
   }
 
   /**
@@ -412,9 +441,4 @@ export class RecordCipher {
     this.noncePool.copy(target, 0, this.noncePoolOffset, this.noncePoolOffset + ENCRYPTION_NONCE_BYTES);
     this.noncePoolOffset += ENCRYPTION_NONCE_BYTES;
   }
-}
-
-/** AAD of the key check: the 12-byte file header + the KDF parameters and salt. */
-function keyCheckAad(fileHeader: Buffer, block: Buffer): Buffer {
-  return Buffer.concat([fileHeader, block.subarray(0, KEY_CHECK_AAD_PARAMS_BYTES)]);
 }
