@@ -30,7 +30,8 @@ benchmarks against SQLite, LokiJS, lowdb and a JSON file.
 - Optional hot-document cache ([ADR 0008](docs/adr/0008-optional-document-cache.md)).
 - BSON and AMF3 serialization (tried for faster parsing; kept as options).
 - Streaming replay with a bounded window ([ADR 0017](docs/adr/0017-streaming-replay-buffer.md)).
-- Torn-tail recovery on open ([ADR 0019](docs/adr/0019-torn-tail-recovery-on-open.md)).
+- Torn-tail recovery on open ([ADR 0019](docs/adr/0019-torn-tail-recovery-on-open.md),
+  [ADR 0026](docs/adr/0026-uncommitted-batch-recovery.md) for unfinished batches).
 - `pid:hostname` lock with stale-lock detection ([ADR 0010](docs/adr/0010-single-process-file-lock.md)).
 
 ### 0.2.1 — large databases (3GB+)

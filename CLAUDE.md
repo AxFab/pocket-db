@@ -19,6 +19,7 @@ npm run bench        # run the benchmark suite (separate "benchmarks" workspace)
 npm run bench:lock --workspace benchmarks  # file-lock micro-benchmark (acquire/reclaim/parse)
 npm run bench:index --workspace benchmarks # multikey/partial index benchmark (pocket-db only)
 npm run bench:clone --workspace benchmarks # cloneToFile vs. raw copy vs. compact, findOne by _id
+npm run bench:recovery --workspace benchmarks # open() after a crash mid-batch vs. a clean open
 npm run lint         # eslint .
 ```
 
@@ -99,7 +100,7 @@ When `open()` is called, `PocketDatabase` reads every operation record sequentia
 - `dix1` → removes the secondary index from the named collection.
 - `put1` → updates the primary index entry for that document id to the current operation's file offset (latest write wins). Only the identity is decoded (`decodePutDocumentIdentity`: collection id + document id, the first 16 bytes of the payload); the document body is not decoded during replay.
 - `del1` → removes the document id from the primary index and all secondary indexes.
-- `txnb`/`txnc` → transaction envelope: operations between begin and commit are buffered and only applied when commit is found. If the log ends before `txnc`, the buffered operations are silently discarded (crash-safe atomic replay for batch methods).
+- `txnb`/`txnc` → transaction envelope: operations between begin and commit are buffered and only applied when commit is found. If the log ends before `txnc`, the buffered operations are discarded and the file is truncated back to the `txnb` (`FileStorage.discardUncommittedTail`, reported through `Database.recovered`); a `txnb` left in place would swallow every later write. In files written by <= 0.2.1, writes may follow an abandoned batch: `replayLog()` applies them from the first record that cannot belong to it (`countBatchOperations`), skips the rest and warns. See [ADR 0026](docs/adr/0026-uncommitted-batch-recovery.md).
 - `hol0` → silently skipped.
 
 Replay fails hard if an operation references an unknown collection, or if a CRC check fails on a record that is not the last one in the file. An incomplete or CRC-invalid **trailing** record (evidence of a crash mid-`appendOperation`) is instead recovered automatically: `FileStorage.readOperations()` truncates the file back to the last valid record and replay continues, and `Database.recovered` reports whether this happened (see [ADR 0019](docs/adr/0019-torn-tail-recovery-on-open.md)). Corruption in the middle of the log, and a configurable `corruption` policy for that case, remain unimplemented (see `docs/storage.md`).
@@ -120,7 +121,7 @@ Write path for `insertOne`:
 3. Call `storage.appendOperation(PUT_DOCUMENT_OPERATION, encodePutDocumentPayload(...))` → get back the file offset.
 4. Update in-memory primary index and all secondary indexes with the new offset.
 
-Batch methods (`insertMany`, `updateMany`, `deleteMany`) wrap their individual records in `txnb`/`txnc` before applying in-memory changes, giving atomic replay semantics.
+Batch methods (`insertMany`, `updateMany`, `deleteMany`) write their individual records through `FileStorage.appendTransaction()`, which wraps them in `txnb`/`txnc` and truncates the file back to the `txnb` if an append throws; in-memory changes are applied afterwards, giving atomic replay semantics. Never append a `txnb` any other way.
 
 `updateOne`/`updateMany` work by reading the current document (via cursor), applying the update expression in memory, then appending a new `put1` record. The old record is never modified or removed — the primary index is just updated to point to the new offset. Compaction reclaims dead space.
 

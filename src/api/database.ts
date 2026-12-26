@@ -67,16 +67,15 @@ export class PocketDatabase implements Database {
     }
 
     if (this.storage.recovered) {
-      // A previous process crashed mid-append: the trailing record was
-      // incomplete or failed its CRC check, and loadCollections() above
-      // (via FileStorage.readOperations()) already truncated the file back
-      // to its last valid record before replaying it. This is a deliberate,
-      // operator-facing warning, not a debug log — see
-      // docs/storage.md's Corruption Policy and ADR 0019.
+      // A previous process crashed mid-write: loadCollections() above found an
+      // incomplete trailing record (ADR 0019) and/or a trailing batch without
+      // its commit (ADR 0026), and truncated the file back to the last
+      // complete write. This is a deliberate, operator-facing warning, not a
+      // debug log — see docs/storage.md's Corruption Policy.
       console.warn(
-        `pocket-db: recovered from an incomplete trailing record in "${this.storage.path}" ` +
+        `pocket-db: recovered from an incomplete trailing write in "${this.storage.path}" ` +
         `(${this.storage.recoveredBytes} byte(s) discarded, most likely a crash mid-write). ` +
-        `The file was truncated to its last valid record and opened normally.`
+        `The file was truncated to its last complete write and opened normally.`
       );
     }
   }
@@ -452,49 +451,132 @@ export class PocketDatabase implements Database {
    * of indexes, and none for superseded versions or unindexed collections.
    */
   private loadCollections(): void {
-    this.replayLog();
+    const abandonedBatchFound = this.replayLog();
 
     for (const collection of this.collectionsById.values()) {
-      collection.backfillIndexesAfterReplay();
+      const deletedIds = collection.backfillIndexesAfterReplay(abandonedBatchFound);
+
+      if (deletedIds.length > 0) {
+        console.warn(
+          `pocket-db: deleted ${deletedIds.length} older document(s) of collection "${collection.name}" in ` +
+          `"${this.storage.path}" that shared a unique value with a later one, after an uncommitted batch: ` +
+          `${deletedIds.join(", ")}.`
+        );
+      }
     }
   }
 
-  private replayLog(): void {
-    let transactionOperations: OperationRecord[] | null = null;
+  /**
+   * Applies every record of the log in order. The records of a batch are
+   * staged from its `txnb` and applied at its `txnc`.
+   *
+   * A `txnb` without a `txnc` is an abandoned batch (crash, or write error).
+   * It must not stay open, because records appended later would be staged with
+   * it and never applied (ADR 0026):
+   *
+   * - At the end of the log, with nothing after it, the file is truncated back
+   *   to the `txnb`. This is the only case for files written by this version.
+   * - Otherwise a version up to 0.2.1 appended later writes after it. Records from
+   *   the first one that cannot belong to the batch are applied; earlier ones
+   *   are skipped, because they cannot be told apart from the batch. The file
+   *   is left as it is: every open finds the same limit, until `compact()`
+   *   removes the skipped records.
+   *
+   * @returns `true` if an abandoned batch is still in the log (second case).
+   */
+  private replayLog(): boolean {
+    let transaction: OpenTransaction | null = null;
+    let abandonedBatchFound = false;
 
     for (const operation of this.storage.readOperations()) {
       if (operation.identifier.equals(TRANSACTION_BEGIN_OPERATION)) {
-        if (transactionOperations !== null) {
-          throw new Error("Invalid transaction operation: nested transaction begin.");
+        const beginOffset: number = operation.offset!;
+        let discardOffset = beginOffset;
+
+        if (transaction !== null) {
+          // The writer never nests batches: the previous one was abandoned.
+          abandonedBatchFound = true;
+
+          if (this.applyRecordsAfterAbandonedBatch(transaction) === 0) {
+            // Truncating only the new batch would leave the previous one open
+            // at the end of the file: they have to go together.
+            discardOffset = transaction.discardOffset;
+          }
         }
 
-        transactionOperations = [];
+        transaction = { beginOffset, discardOffset, operations: [] };
         continue;
       }
 
       if (operation.identifier.equals(TRANSACTION_COMMIT_OPERATION)) {
-        if (transactionOperations === null) {
+        if (transaction === null) {
           throw new Error("Invalid transaction operation: commit without begin.");
         }
 
-        for (const transactionOperation of transactionOperations) {
-          this.applyOperation(transactionOperation);
+        for (const transactionOperation of transaction.operations) {
+          this.applyOperation(transactionOperation, abandonedBatchFound);
         }
 
-        transactionOperations = null;
+        transaction = null;
         continue;
       }
 
-      if (transactionOperations !== null) {
-        transactionOperations.push(operation);
+      if (transaction !== null) {
+        transaction.operations.push(operation);
         continue;
       }
 
-      this.applyOperation(operation);
+      this.applyOperation(operation, abandonedBatchFound);
     }
+
+    if (transaction !== null) {
+      if (countBatchOperations(transaction.operations) === transaction.operations.length) {
+        this.storage.discardUncommittedTail(transaction.discardOffset);
+      } else {
+        this.applyRecordsAfterAbandonedBatch(transaction);
+        abandonedBatchFound = true;
+      }
+    }
+
+    return abandonedBatchFound;
   }
 
-  private applyOperation(operation: OperationRecord): void {
+  /**
+   * Skips the records of an abandoned batch and applies the ones that were
+   * certainly written after it (see {@link countBatchOperations}).
+   * @returns The number of records applied.
+   */
+  private applyRecordsAfterAbandonedBatch({ beginOffset, operations }: OpenTransaction): number {
+    const batchLength = countBatchOperations(operations);
+
+    for (const operation of operations.slice(batchLength)) {
+      this.applyOperation(operation, true);
+    }
+
+    console.warn(
+      `pocket-db: skipped an uncommitted batch in "${this.storage.path}" (offset ${beginOffset}, ` +
+      `${batchLength} record(s)), most likely a crash during insertMany, updateMany or deleteMany. ` +
+      `Later writes were kept where they could be identified. Run compact() to remove it.`
+    );
+
+    return operations.length - batchLength;
+  }
+
+  /**
+   * Applies one record to the in-memory state.
+   *
+   * @param afterAbandonedBatch Ignore a record whose collection (or dropped
+   *   index) does not exist instead of throwing. Sessions that did not see each
+   *   other's writes may both have dropped the same collection or index.
+   */
+  private applyOperation(operation: OperationRecord, afterAbandonedBatch = false): void {
+    if (afterAbandonedBatch && !operation.identifier.equals(NEW_COLLECTION_OPERATION)) {
+      const collectionIdHex = this.operationCollectionIdHex(operation);
+
+      if (collectionIdHex !== null && !this.collectionsById.has(collectionIdHex)) {
+        return;
+      }
+    }
 
     if (operation.identifier.equals(NEW_COLLECTION_OPERATION)) {
       this.registerCollection(decodeNewCollectionPayload(operation.payload));
@@ -564,6 +646,10 @@ export class PocketDatabase implements Database {
         throw new Error("Invalid drop index operation: unknown collection identifier.");
       }
 
+      if (afterAbandonedBatch && !collection.hasIndex(field)) {
+        return;
+      }
+
       collection.dropIndexFromReplay(field);
       return;
     }
@@ -609,6 +695,60 @@ export class PocketDatabase implements Database {
 
     return id;
   }
+}
+
+/** A batch whose `txnb` has been replayed and whose `txnc` has not been seen yet. */
+interface OpenTransaction {
+  /** File offset of the `txnb` record. */
+  beginOffset: number;
+  /**
+   * Where to truncate the file if this batch turns out to be the uncommitted
+   * end of the log: `beginOffset`, or the `txnb` of an earlier abandoned batch
+   * when nothing but abandoned batches separates the two.
+   */
+  discardOffset: number;
+  /** Records staged since the `txnb`, in log order. */
+  operations: OperationRecord[];
+}
+
+/**
+ * Number of leading `operations` that can belong to one batch.
+ *
+ * `insertMany`, `updateMany` and `deleteMany` only write records of a single
+ * kind (`put1` or `del1`), for a single collection, with at most one record per
+ * document. The first record that breaks one of these rules was therefore
+ * written after the batch was abandoned.
+ */
+function countBatchOperations(operations: OperationRecord[]): number {
+  const first = operations[0];
+
+  if (
+    first === undefined ||
+    !(first.identifier.equals(PUT_DOCUMENT_OPERATION) || first.identifier.equals(DELETE_DOCUMENT_OPERATION))
+  ) {
+    return 0;
+  }
+
+  // put1 and del1 payloads both start with the collection id (4 bytes),
+  // followed by the document id (12 bytes).
+  const collectionId = first.payload.subarray(0, 4);
+  const documentIds = new Set<string>();
+
+  for (const [index, { identifier, payload }] of operations.entries()) {
+    const documentId = payload.toString("hex", 4, 16);
+
+    if (
+      !identifier.equals(first.identifier) ||
+      !payload.subarray(0, 4).equals(collectionId) ||
+      documentIds.has(documentId)
+    ) {
+      return index;
+    }
+
+    documentIds.add(documentId);
+  }
+
+  return operations.length;
 }
 
 function createEmptyStatsCore(): StorageStatsCore {

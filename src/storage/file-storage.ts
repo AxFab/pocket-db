@@ -11,7 +11,9 @@ import {
   SERIALIZATION_FORMAT,
   SERIALIZATION_FORMAT_AMF3,
   SERIALIZATION_FORMAT_BSON,
-  SERIALIZATION_VERSION
+  SERIALIZATION_VERSION,
+  TRANSACTION_BEGIN_OPERATION,
+  TRANSACTION_COMMIT_OPERATION
 } from "./constants.js";
 import { decodeOperationRecord, encodeOperationRecord, readOperationFromBuffer, type OperationRecord } from "./operation-record.js";
 import type { DurabilityMode } from '../types.js'
@@ -67,7 +69,8 @@ export class FileStorage {
 
   /**
    * `true` once {@link readOperations} has discarded an incomplete or
-   * corrupt trailing record — evidence that a process crashed mid-append on
+   * corrupt trailing record, or {@link discardUncommittedTail} an uncommitted
+   * trailing batch — evidence that a process crashed mid-append on
    * a previous run (see [ADR 0019](../../docs/adr/0019-torn-tail-recovery-on-open.md)
    * and `docs/storage.md`'s Corruption Policy). This can only become `true`
    * during the very first replay pass after `open()` (`PocketDatabase`'s
@@ -221,6 +224,37 @@ export class FileStorage {
     return { ...operation, byteLength };
   }
 
+  /**
+   * Appends a batch of records wrapped in a `txnb`/`txnc` envelope (ADR 0005).
+   *
+   * If anything throws before the commit record is written (disk full, a
+   * document the encoder rejects, ...), the file is truncated back to where
+   * the batch started and the error is rethrown. Without this, the open `txnb`
+   * would stay in the log and swallow every later write on the next replay.
+   *
+   * @param appendRecords Appends the records of the batch, with
+   *   {@link appendOperation}. Must not update in-memory state: the caller
+   *   does that once this method has returned.
+   */
+  appendTransaction(appendRecords: () => void): void {
+    const begin = this.currentOffset;
+
+    try {
+      this.appendOperation(TRANSACTION_BEGIN_OPERATION, Buffer.alloc(0));
+      appendRecords();
+      this.appendOperation(TRANSACTION_COMMIT_OPERATION, Buffer.alloc(0));
+    } catch (error) {
+      try {
+        this.truncateDurably(begin);
+      } catch {
+        // The original error matters more. If the truncation itself failed,
+        // the next open() discards the uncommitted batch (ADR 0026).
+      }
+
+      throw error;
+    }
+  }
+
   readRawBytes(offset: number, length: number): Buffer {
     return readExact(this.fd, length, offset);
   }
@@ -248,6 +282,18 @@ export class FileStorage {
   truncateTo(newSize: number): void {
     ftruncateSync(this.fd, newSize);
     this.currentOffset = newSize;
+  }
+
+  /**
+   * {@link truncateTo}, followed by an fsync in `"strict"` durability, so that
+   * bytes removed from the log cannot reappear after a power loss.
+   */
+  private truncateDurably(newSize: number): void {
+    this.truncateTo(newSize);
+
+    if (this.durability === "strict") {
+      fsyncSync(this.fd);
+    }
   }
 
   /**
@@ -367,9 +413,19 @@ export class FileStorage {
    * the true end of the file, so nothing valid after it is ever at risk.
    */
   private recoverTornTail(validOffset: number, priorEnd: number): void {
-    this.truncateTo(validOffset);
+    this.truncateDurably(validOffset);
     this.tornTailRecovered = true;
-    this.tornTailBytes = priorEnd - validOffset;
+    this.tornTailBytes += priorEnd - validOffset;
+  }
+
+  /**
+   * Discards a trailing batch that was never committed: truncates the file
+   * back to `beginOffset`, the offset of its `txnb`. Called at the end of
+   * replay, possibly after {@link readOperations} already removed a torn
+   * record from the same batch; {@link recoveredBytes} counts both.
+   */
+  discardUncommittedTail(beginOffset: number): void {
+    this.recoverTornTail(beginOffset, this.currentOffset);
   }
 }
 
