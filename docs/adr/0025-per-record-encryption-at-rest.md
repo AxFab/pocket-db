@@ -2,10 +2,11 @@
 
 ## Status
 
-Proposed. A prototype is implemented (`encryptionKey` open option,
-`src/storage/encryption.ts`, `tests/encryption.test.ts`,
-`benchmarks/encryption.ts`); the on-disk layout below is not frozen until
-this ADR is accepted.
+Accepted (2026-12-26, PR #11). Implemented by the `encryptionKey` open option
+(`src/storage/encryption.ts`, `src/storage/file-header.ts`,
+`tests/encryption.test.ts`, `benchmarks/encryption.ts`). The on-disk layout
+below (format major 1 header, `ENC1` extension, sealed payloads) is frozen:
+any change needs a new format version or a new header extension.
 
 ## Context
 
@@ -337,7 +338,7 @@ The same comparison runs in the cross-engine suite as the
 - **A paid or native extension** (SQLite's SEE, SQLCipher): out of scope for
   a dependency-free library; `node:crypto` provides the primitives.
 
-## Follow-ups (not in the prototype)
+## Follow-ups (not implemented)
 
 - Automatic nonce budget: count seals in the header and re-key (new salt) at
   `compact()`/clone time past a threshold.

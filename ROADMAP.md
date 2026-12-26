@@ -52,7 +52,7 @@ benchmarks against SQLite, LokiJS, lowdb and a JSON file.
   for unindexed collections ([ADR 0024](docs/adr/0024-document-verification.md)).
 - Optional at-rest encryption, `encryptionKey` open option: AES-256-GCM per
   record payload, offset-bound, key rotation through `cloneToFile()`
-  (prototype; [ADR 0025](docs/adr/0025-per-record-encryption-at-rest.md) proposed).
+  ([ADR 0025](docs/adr/0025-per-record-encryption-at-rest.md)).
 
 ## Next (V2) — performance and robustness
 
