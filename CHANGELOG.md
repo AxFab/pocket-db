@@ -11,6 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See [ROADMAP.md](ROADMAP.md) for planned features.
 
+## [0.3.0] — 2026-12-26
+
+**Back up your database files before upgrading from 0.2.1 or earlier.** Close the
+database and copy the `.pdb` file **before the first `open()` with 0.3.0**.
+
+- **Why:** if a batch (`insertMany`, `updateMany`, `deleteMany`) was interrupted by a
+  crash or an error in an earlier version, later writes may still be in the file but no
+  longer visible. The first `open()` recovers the ones it can identify and may
+  permanently remove the others (see *Fixed*).
+- **How:** use a plain file copy. `cloneToFile()` is not a substitute here, because it
+  needs the database to be opened first. See [Upgrading](README.md#upgrading).
+- **Compatibility:** the format of unencrypted files is unchanged, so 0.2.1 can still
+  open them. Encrypted files need 0.3.0 or later.
+
 ### Added
 
 - **Optional at-rest encryption ([ADR 0025](docs/adr/0025-per-record-encryption-at-rest.md)).**

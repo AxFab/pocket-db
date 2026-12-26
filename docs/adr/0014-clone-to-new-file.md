@@ -2,8 +2,8 @@
 
 ## Status
 
-Partially accepted. `cloneToFile()` is accepted and implemented (unreleased, after
-0.2.1); `compact({ backup })` is still proposed and not implemented: it changes the
+Partially accepted. `cloneToFile()` is accepted and implemented (since
+0.3.0); `compact({ backup })` is still proposed and not implemented: it changes the
 in-place compaction loop, so it is left for a separate change.
 
 Implementation notes, where `cloneToFile()` differs from the text below:
