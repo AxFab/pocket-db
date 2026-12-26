@@ -11,6 +11,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See [ROADMAP.md](ROADMAP.md) for planned features.
 
+## [0.3.1] — 2026-12-26
+
+**Do not use 0.3.0 from npm: it contains the compiled code of 0.2.1.** 0.3.1 is the
+first npm release with the changes listed under 0.3.0 below.
+
+- **If you passed `encryptionKey` with 0.3.0, your file is not encrypted.** The option
+  was ignored and the data was written in clear. Open the file **without** a key in
+  0.3.1, write an encrypted copy with `cloneToFile(path, { encryptionKey })`, then
+  delete the original file and its copies.
+- **Back up your `.pdb` files before the first `open()` with 0.3.1**, even when you come
+  from 0.3.0. The backup note of 0.3.0 below applies to this version.
+
+### Fixed
+
+- **The npm package contains the current code again.** 0.3.0 was published without a
+  new build, because npm skips the `prepack` hook when `ignore-scripts` is `true`.
+
+### Added
+
+- `npm run release` runs lint, tests and a clean build, checks the packed files against
+  the sources, then publishes. It does not rely on npm hooks. A plain `npm publish` now
+  fails (`"private": true` in the repository, removed from the published package).
+- `npm run check:dist` fails when `dist/` does not match `src/`. It also runs in CI.
+
 ## [0.3.0] — 2026-12-26
 
 **Back up your database files before upgrading from 0.2.1 or earlier.** Close the

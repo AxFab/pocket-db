@@ -135,6 +135,18 @@ If you run into something that isn't documented and blocks you — open an issue
 
 ---
 
+## Releasing (maintainers)
+
+1. Update the version in `package.json` and `package-lock.json`, and the `CHANGELOG`. Commit.
+2. Rehearse with `npm run release -- --dry-run`.
+3. Publish with `npm run release`, then tag the commit.
+
+`npm run release` runs lint, tests and a clean build, checks that the packed `dist/` matches the sources, then publishes. Arguments after `--` go to `npm publish` (for example `-- --otp=123456`).
+
+**A plain `npm publish` fails on purpose** (`"private": true` in `package.json`): npm skips the build hook when `ignore-scripts` is `true`, and would publish whatever is in `dist/`. The published package does not have this flag.
+
+---
+
 ## Recognition
 
 Every contributor is credited in the `CHANGELOG` at release time.

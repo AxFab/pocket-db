@@ -84,3 +84,4 @@ jobs:
         run: |
           node --input-type=module -e "import { pocketDb } from './dist/index.js'; if (typeof pocketDb !== 'function') process.exit(1);"
           node -e "const { pocketDb } = require('./dist/cjs/index.js'); if (typeof pocketDb !== 'function') process.exit(1);"
+      - run: npm run check:dist

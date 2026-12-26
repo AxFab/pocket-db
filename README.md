@@ -502,7 +502,7 @@ if (db.recovered) {
 ## Upgrading
 
 **Back up your `.pdb` files before moving to a new minor or major version** (for
-example 0.2.x to 0.3.0). `open()` may repair a file, and a repair cannot be undone.
+example 0.2.x to 0.3.x). `open()` may repair a file, and a repair cannot be undone.
 Patch versions do not need a backup unless the [changelog](CHANGELOG.md) says so.
 
 1. Close the database (stop every process that uses it).
@@ -515,9 +515,10 @@ Make this copy **before the first `open()` with the new version**. `cloneToFile(
 meant for regular backups: it needs an open database, so any repair has already
 happened, and it leaves out the records that `compact()` would drop.
 
-**From 0.2.1 or earlier to 0.3.0:** this backup matters most if a process ever crashed,
-or a call threw, during `insertMany`, `updateMany` or `deleteMany`. See the
-[0.3.0 changelog](CHANGELOG.md#030--2026-12-26).
+**From 0.3.0 or earlier to 0.3.1:** this backup matters most if a process ever crashed,
+or a call threw, during `insertMany`, `updateMany` or `deleteMany`. The 0.3.0 package on
+npm contained the code of 0.2.1, so it needs the same care, and it ignored
+`encryptionKey`. See the [0.3.1 changelog](CHANGELOG.md#031--2026-12-26).
 
 ---
 

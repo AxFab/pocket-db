@@ -22,9 +22,13 @@ npm run bench:clone --workspace benchmarks # cloneToFile vs. raw copy vs. compac
 npm run bench:encryption --workspace benchmarks # plain vs. encrypted: writes, open, reads, compact, clone
 npm run bench:recovery --workspace benchmarks # open() after a crash mid-batch vs. a clean open
 npm run lint         # eslint .
+npm run check:dist   # fail if dist/ does not match src/
+npm run release      # lint, test, build, check the package, publish (add `-- --dry-run` to rehearse)
 ```
 
 CI (`.github/workflows/ci.yml`, GitHub Actions) runs `npm run lint`, `npm test` on Node 18/20/22/24/26 (plus Node 26 on Windows) and `npm run build` with an ESM/CJS load smoke test, on pushes and PRs to `develop`/`main`. Dependencies are installed with `npm ci --ignore-scripts` (skips better-sqlite3's native build, only needed by benchmarks). Keep the `npm test` glob unquoted: Node 18/20 do not expand globs themselves.
+
+Publishing goes through `npm run release` (`scripts/release.ts`) only. `package.json` is `"private": true` on purpose, so a plain `npm publish` fails: with `ignore-scripts=true` npm skips `prepack`, which is how 0.3.0 was published with a stale `dist/`. Do not move these checks into npm hooks.
 
 To run a single test file:
 ```bash
