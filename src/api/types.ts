@@ -197,13 +197,14 @@ export interface Database {
 
   /**
    * `true` if `open()` discovered and discarded an incomplete or corrupt
-   * trailing record in the database file — evidence that a previous process
-   * crashed mid-write. When this happens the file is truncated back to its
-   * last valid record and opened normally; nothing else is at risk, since
-   * only the very last record in the file is ever treated this way. `false`
+   * trailing record, or a trailing `insertMany`/`updateMany`/`deleteMany` that
+   * was never committed — evidence that a previous process crashed mid-write.
+   * When this happens the file is truncated back to its last complete write
+   * and opened normally. `false`
    * on a clean open, including every open after the one that performed the
    * recovery. See `docs/storage.md`'s Corruption Policy and
-   * [ADR 0019](https://github.com/AxFab/pocket-db/blob/main/docs/adr/0019-torn-tail-recovery-on-open.md).
+   * [ADR 0019](https://github.com/AxFab/pocket-db/blob/main/docs/adr/0019-torn-tail-recovery-on-open.md)
+   * and [ADR 0026](https://github.com/AxFab/pocket-db/blob/main/docs/adr/0026-uncommitted-batch-recovery.md).
    */
   readonly recovered: boolean;
 

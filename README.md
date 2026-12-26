@@ -468,18 +468,20 @@ The copy is written to a temporary file, fsynced, then renamed into place, so th
 
 Every write is a single sequential append — Pocket DB never reserialises the
 whole database on a write (see [Single file, append-only](#single-file-append-only)
-above). That means a crash can only ever affect the one record that was being
-written when the process died; everything written before it is untouched on
+above). That means a crash can only ever affect the write in progress when the
+process died (one record, or one `insertMany`/`updateMany`/`deleteMany` batch,
+which is applied entirely or not at all); everything written before it is untouched on
 disk.
 
-If `open()` finds an incomplete or corrupt record at the very end of the file
+If `open()` finds an incomplete or corrupt record, or an unfinished batch, at the very end of the file
 — evidence of a crash mid-write on a previous run — it recovers automatically:
-the file is truncated back to its last valid record and the database opens
+the file is truncated back to its last complete write and the database opens
 normally, discarding only that one unfinished write. `db.recovered` reports
 whether this happened, and `open()` also logs a warning naming the file and
-the number of bytes discarded. See [docs/storage.md](docs/storage.md#corruption-policy)
-and [ADR 0019](docs/adr/0019-torn-tail-recovery-on-open.md) for the exact
-scope (this covers the trailing record only — corruption elsewhere in the
+the number of bytes discarded. See [docs/storage.md](docs/storage.md#corruption-policy),
+[ADR 0019](docs/adr/0019-torn-tail-recovery-on-open.md) and
+[ADR 0026](docs/adr/0026-uncommitted-batch-recovery.md) for the exact
+scope (this covers the end of the file only — corruption elsewhere in the
 file is a different, not-yet-implemented problem, and still fails `open()`
 loudly rather than guessing).
 

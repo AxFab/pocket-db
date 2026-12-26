@@ -37,6 +37,22 @@ See [ROADMAP.md](ROADMAP.md) for planned features.
 
 ### Fixed
 
+- **Writes made after a crash in the middle of `insertMany`, `updateMany` or `deleteMany`
+  are no longer lost.** The next `open()` ignored the unfinished batch but left its `txnb`
+  record in the file. Later writes were read as part of that batch, so they disappeared on
+  the following open, and the database stopped opening (`nested transaction begin`) once
+  another batch was written. `open()` now truncates the file back to the start of the
+  unfinished batch and sets `db.recovered`. See
+  [ADR 0026](docs/adr/0026-uncommitted-batch-recovery.md). New benchmark: `npm run
+  bench:recovery --workspace benchmarks`.
+- **Same data loss without a crash:** a batch method that threw while writing (disk full,
+  or a value the encoder rejects, such as a `BigInt` in JSON) also left its `txnb` behind.
+  The file is now truncated back to where the batch started before the error is rethrown.
+- **Files already affected open again**, and later writes are recovered where they can be
+  identified. Writes that look like the unfinished batch (such as `insertOne` into the same
+  collection right after a crashed `insertMany`) cannot be told apart from it and are
+  discarded: keep a copy of an affected file before opening it with this version.
+
 - **`compact()` no longer makes a database unopenable after an index was dropped and
   recreated with a different definition** (type, `unique` flag or partial filter).
   Compaction kept both `idx1` records while discarding the `dropi` between them, so the

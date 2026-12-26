@@ -182,8 +182,9 @@ empty payload
 ```
 
 Starts a transaction group. Operations after `txnb` are staged during replay
-until a matching `txnc` is found. Nested `txnb` inside an open transaction is
-an error.
+until a matching `txnc` is found. Batches are never nested: a `txnb` inside an
+open transaction means the previous batch was abandoned (see
+[ADR 0026](adr/0026-uncommitted-batch-recovery.md)).
 
 ### `txnc` — Transaction Commit
 
@@ -193,7 +194,7 @@ empty payload
 
 Commits the staged transaction operations all at once. If the log ends after
 `txnb` without a `txnc` (e.g. the process crashed mid-batch), the staged
-operations are silently discarded during replay. `txnc` without a preceding
+operations are discarded during replay and removed from the file. `txnc` without a preceding
 `txnb` is an error.
 
 ### `hol0` — Hole
