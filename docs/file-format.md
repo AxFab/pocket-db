@@ -40,7 +40,79 @@ in the file is a document encoded in that format — see the encoders under
 `src/storage/encoding/` for the BSON/AMF3 wire layouts, which are not detailed
 byte-by-byte in this document (only the JSON case is below in "Put Document").
 
-Operation records start at byte offset 12 (immediately after the file header).
+Operation records start at byte offset 12 (immediately after the file header)
+in a version 0 file, and at `dataStart` in a version 1 file (below).
+
+## Extended Header (Format Major 1)
+
+A file that needs a header extension (today: encryption) is written with
+format major `1`. Plain files keep the version 0 header above, so older
+pocket-db versions still open them; those versions refuse any version 1 file
+("Unsupported Pocket DB format version: 1").
+
+```text
+12 bytes  magic, format major (1), format minor (0), serialization format, serialization version
+4 bytes   dataStart, uint32 big-endian: offset of the first operation record
+N bytes   header extensions, back to back, filling [16, dataStart)
+```
+
+Each header extension uses the operation record envelope (next section):
+`[4-byte identifier][4-byte payload length][payload, 4-byte aligned][CRC32]`.
+The case of the **first character** of the identifier tells a reader that
+does not know the extension what to do:
+
+| First character | Kind | Unknown to the reader |
+|-----------------|------|-----------------------|
+| `A`–`Z` | critical | `open()` fails ("requires header extension …") |
+| `a`–`z` | ancillary | skipped |
+
+Known extensions:
+
+| Identifier | Kind | Meaning |
+|------------|------|---------|
+| `ENC1` | critical | The records are encrypted; holds the key derivation parameters (below) |
+
+A header extension is never encrypted (`ENC1` encrypts records only): it must
+be readable before the key is known. On an encrypted file every header byte
+is authenticated by the `ENC1` key check instead.
+
+## Encrypted Files
+
+An encrypted file (`encryptionKey` open option,
+[ADR 0025](adr/0025-per-record-encryption-at-rest.md)) has a version 1 header
+with an `ENC1` extension whose 52-byte payload is:
+
+```text
+1 byte    cipher id (1 = AES-256-GCM)
+1 byte    KDF id (1 = scrypt over a passphrase, 2 = HKDF-SHA256 over a raw 32-byte key)
+1 byte    scrypt log2(N)   (0 for HKDF)
+1 byte    scrypt r         (0 for HKDF)
+1 byte    scrypt p         (0 for HKDF)
+3 bytes   reserved, zero
+16 bytes  salt
+12 bytes  key-check nonce
+16 bytes  key-check tag
+```
+
+The key check is an AES-GCM encryption of an empty plaintext whose AAD is the
+whole header `[0, dataStart)` minus the key-check nonce, the tag and the
+`ENC1` record's CRC32 that follows them (32 bytes; that CRC depends on the
+tag). A wrong key, or any change to the header (prefix, `dataStart`, `ENC1`
+parameters, any other extension), fails `open()` with "invalid encryption
+key". With `ENC1` alone the header is 80 bytes: records start at offset 80.
+
+Every record keeps the envelope below (identifier, length and CRC32 in clear,
+the CRC32 computed over the stored bytes), but its payload is sealed:
+
+```text
+12 bytes  random nonce
+N bytes   AES-256-GCM ciphertext of the plaintext payload (same length, so still 4-byte aligned)
+16 bytes  GCM tag, AAD = identifier (4 bytes) + record offset (uint64 big-endian)
+```
+
+Every operation (including `ncl1`, `idx1`, `del1`, `txnb`/`txnc`) is sealed,
+so an encrypted record is always 28 bytes longer than its plain equivalent.
+The payload layouts documented below describe the **plaintext**.
 
 ## Operation Record
 

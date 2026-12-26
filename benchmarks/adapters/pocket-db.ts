@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,6 +41,10 @@ export class PocketDbAdapter implements Adapter {
       opts.serialization = 'bson'
     else if (this.name.includes('amf3'))
       opts.serialization = 'amf3'
+    // `enc` token: at-rest encryption (ADR 0025) with a raw 32-byte key, so the
+    // measured cost is AES-256-GCM per record, not the passphrase KDF.
+    if (this.name.includes('enc'))
+      opts.encryptionKey = randomBytes(32)
     this.db = pocketDb(opts);
     this.col = this.db.collection("docs");
     this.col.createIndex("role", { type: "string" });

@@ -1,5 +1,5 @@
 import { OPERATION_CRC32_BYTES, OPERATION_HEADER_BYTES, OPERATION_IDENTIFIER_BYTES } from "./constants.js";
-import { readOperationFromBuffer, type OperationRecord } from "./operation-record.js";
+import { readOperationFromBuffer, readOperationViewFromBuffer, type OperationRecord } from "./operation-record.js";
 
 /**
  * Default upper bound, in bytes, of a single read window (and of the replay
@@ -34,8 +34,20 @@ export interface RecordSource {
   readonly size: number;
   /** Reads exactly `length` raw bytes at `offset` into `target[0, length)`. */
   readRawBytesInto(target: Buffer, offset: number, length: number): void;
-  /** Reads and validates the single record starting at `offset`. */
+  /** Reads and validates the single record starting at `offset` (payload already decrypted). */
   readOperationAtOffset(offset: number): OperationRecord;
+  /**
+   * Decrypts and authenticates the payload of a record parsed from a raw
+   * window (ADR 0025). Optional: a source without it (plain storage, test
+   * doubles) returns raw payloads as they are.
+   */
+  openPayload?(identifier: Buffer, payload: Buffer, offset: number): Buffer;
+  /**
+   * `true` when {@link openPayload} decrypts, i.e. always returns a new
+   * buffer: the reader then parses records as views of its scratch buffer
+   * and lets decryption make the only copy of each payload.
+   */
+  readonly encrypted?: boolean;
 }
 
 /**
@@ -148,7 +160,22 @@ export class WindowedRecordReader {
       return null;
     }
 
-    return { ...readOperationFromBuffer(this.window, relative), offset };
+    if (this.source.encrypted === true && this.source.openPayload !== undefined) {
+      // Decrypt straight from the scratch buffer: the plaintext is a new
+      // buffer, so the sealed bytes need no copy of their own. The 4-byte
+      // identifier is copied, since the scratch buffer is reused.
+      const view = readOperationViewFromBuffer(this.window, relative);
+      const identifier = Buffer.from(view.identifier);
+      return { identifier, payload: this.source.openPayload(identifier, view.payload, offset), offset };
+    }
+
+    const record = readOperationFromBuffer(this.window, relative);
+
+    if (this.source.openPayload !== undefined) {
+      record.payload = this.source.openPayload(record.identifier, record.payload, offset);
+    }
+
+    return { ...record, offset };
   }
 
   /**

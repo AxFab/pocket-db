@@ -10,6 +10,7 @@
     "bench:lock": "node --import tsx lock.ts",
     "bench:index": "node --import tsx index-features.ts",
     "bench:clone": "node --import tsx clone.ts",
+    "bench:encryption": "node --import tsx encryption.ts",
     "bench:recovery": "node --import tsx recovery.ts"
   },
   "dependencies": {

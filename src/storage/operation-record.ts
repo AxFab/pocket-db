@@ -16,20 +16,45 @@ export function encodeOperationRecord(operation: OperationRecord): Buffer {
   assertOperationIdentifier(operation.identifier);
 
   const payloadLength = operation.payload.byteLength;
-  const bytesBeforeChecksum = Buffer.alloc(OPERATION_HEADER_BYTES + payloadLength);
+  const checksumStart = OPERATION_HEADER_BYTES + payloadLength;
+  // One buffer for the whole record, CRC computed over a view of it: the
+  // payload is copied once (it used to be copied twice, through a temporary
+  // `bytesBeforeChecksum` buffer). Every byte is written below.
+  const record = Buffer.allocUnsafe(checksumStart + OPERATION_CRC32_BYTES);
 
-  operation.identifier.copy(bytesBeforeChecksum, 0);
-  bytesBeforeChecksum.writeUInt32BE(payloadLength, OPERATION_IDENTIFIER_BYTES);
-  operation.payload.copy(bytesBeforeChecksum, OPERATION_HEADER_BYTES);
-
-  const record = Buffer.alloc(bytesBeforeChecksum.byteLength + OPERATION_CRC32_BYTES);
-  bytesBeforeChecksum.copy(record, 0);
-  record.writeUInt32BE(crc32(bytesBeforeChecksum), bytesBeforeChecksum.byteLength);
+  operation.identifier.copy(record, 0);
+  record.writeUInt32BE(payloadLength, OPERATION_IDENTIFIER_BYTES);
+  operation.payload.copy(record, OPERATION_HEADER_BYTES);
+  record.writeUInt32BE(crc32(record.subarray(0, checksumStart)), checksumStart);
 
   return record;
 }
 
+/**
+ * Validates the CRC32 of a record and returns its identifier and payload as
+ * independent copies, which stay valid whatever happens to the source bytes.
+ *
+ * @throws Error on a CRC32 mismatch.
+ */
 export function decodeOperationRecord(bytesBeforeChecksum: Buffer, checksum: Buffer): OperationRecord {
+  const view = decodeOperationRecordView(bytesBeforeChecksum, checksum);
+
+  return {
+    identifier: Buffer.from(view.identifier),
+    payload: Buffer.from(view.payload)
+  };
+}
+
+/**
+ * Same as {@link decodeOperationRecord}, but returns **views** (`subarray`)
+ * of `bytesBeforeChecksum` instead of copies. Only for callers that own the
+ * source bytes for as long as they use the result, or that consume the
+ * payload immediately into a new buffer (decryption): it saves one copy of
+ * every payload read.
+ *
+ * @throws Error on a CRC32 mismatch.
+ */
+export function decodeOperationRecordView(bytesBeforeChecksum: Buffer, checksum: Buffer): OperationRecord {
   const expectedChecksum = checksum.readUInt32BE(0);
   const actualChecksum = crc32(bytesBeforeChecksum);
 
@@ -42,8 +67,8 @@ export function decodeOperationRecord(bytesBeforeChecksum: Buffer, checksum: Buf
   const payloadEnd = payloadStart + payloadLength;
 
   return {
-    identifier: Buffer.from(bytesBeforeChecksum.subarray(0, OPERATION_IDENTIFIER_BYTES)),
-    payload: Buffer.from(bytesBeforeChecksum.subarray(payloadStart, payloadEnd))
+    identifier: bytesBeforeChecksum.subarray(0, OPERATION_IDENTIFIER_BYTES),
+    payload: bytesBeforeChecksum.subarray(payloadStart, payloadEnd)
   };
 }
 
@@ -67,6 +92,21 @@ export function readOperationFromBuffer(
   buffer: Buffer,
   relativeOffset: number
 ): OperationRecord & { byteLength: number } {
+  const view = readOperationViewFromBuffer(buffer, relativeOffset);
+  return { identifier: Buffer.from(view.identifier), payload: Buffer.from(view.payload), byteLength: view.byteLength };
+}
+
+/**
+ * Same as {@link readOperationFromBuffer}, but `identifier` and `payload` are
+ * **views** of `buffer` (see {@link decodeOperationRecordView}): valid only
+ * while `buffer` is neither reused nor overwritten. Used on encrypted files,
+ * where the payload is decrypted into a new buffer right away, so copying the
+ * sealed bytes first would be wasted work.
+ */
+export function readOperationViewFromBuffer(
+  buffer: Buffer,
+  relativeOffset: number
+): OperationRecord & { byteLength: number } {
   if (relativeOffset + OPERATION_HEADER_BYTES > buffer.length) {
     throw new Error("Invalid operation record: unexpected end of buffer.");
   }
@@ -87,7 +127,7 @@ export function readOperationFromBuffer(
     relativeOffset + totalLength
   );
 
-  const operation = decodeOperationRecord(bytesBeforeChecksum, checksum);
+  const operation = decodeOperationRecordView(bytesBeforeChecksum, checksum);
 
   return { ...operation, byteLength: totalLength };
 }
