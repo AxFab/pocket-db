@@ -13,8 +13,7 @@ See [ROADMAP.md](ROADMAP.md) for planned features.
 
 ### Added
 
-- **Optional at-rest encryption (prototype, [ADR 0025](docs/adr/0025-per-record-encryption-at-rest.md)
-  proposed).** `pocketDb(path, { encryptionKey })` seals every record payload with
+- **Optional at-rest encryption ([ADR 0025](docs/adr/0025-per-record-encryption-at-rest.md)).** `pocketDb(path, { encryptionKey })` seals every record payload with
   AES-256-GCM (`node:crypto`, no dependency): random 96-bit nonce per record, the
   record identifier and offset authenticated as AAD, CRC32 still over the stored bytes
   so torn-tail recovery works without the key. The key is a passphrase (scrypt

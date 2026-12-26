@@ -211,7 +211,7 @@ When `true`, `open()` decodes every live document of the collections that have n
 
 #### `encryptionKey`
 
-Encrypts the database file at rest: every record payload (documents, ids, collection names, index definitions) is sealed with AES-256-GCM, authenticated and bound to its position in the file. Pass a passphrase string (stretched with scrypt, about 0.3 s once per `open()`) or a 32-byte `Uint8Array` raw key (e.g. from the OS keychain, no stretching cost). A new file is created encrypted; an existing encrypted file needs the same key (`db.encrypted` tells which). Record types, sizes and count stay visible; losing the key loses the data. Convert or rotate with `cloneToFile(path, { encryptionKey })` (a key to encrypt or rotate, `null` to decrypt). Expect a few microseconds per record read or written. See [ADR 0025](docs/adr/0025-per-record-encryption-at-rest.md) (proposed).
+Encrypts the database file at rest: every record payload (documents, ids, collection names, index definitions) is sealed with AES-256-GCM, authenticated and bound to its position in the file. Pass a passphrase string (stretched with scrypt, about 0.3 s once per `open()`) or a 32-byte `Uint8Array` raw key (e.g. from the OS keychain, no stretching cost). A new file is created encrypted; an existing encrypted file needs the same key (`db.encrypted` tells which). Record types, sizes and count stay visible; losing the key loses the data. Convert or rotate with `cloneToFile(path, { encryptionKey })` (a key to encrypt or rotate, `null` to decrypt). Expect a few microseconds per record read or written. See [ADR 0025](docs/adr/0025-per-record-encryption-at-rest.md).
 
 ### Database
 
