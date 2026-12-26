@@ -30,8 +30,7 @@ benchmarks against SQLite, LokiJS, lowdb and a JSON file.
 - Optional hot-document cache ([ADR 0008](docs/adr/0008-optional-document-cache.md)).
 - BSON and AMF3 serialization (tried for faster parsing; kept as options).
 - Streaming replay with a bounded window ([ADR 0017](docs/adr/0017-streaming-replay-buffer.md)).
-- Torn-tail recovery on open ([ADR 0019](docs/adr/0019-torn-tail-recovery-on-open.md),
-  [ADR 0026](docs/adr/0026-uncommitted-batch-recovery.md) for unfinished batches).
+- Torn-tail recovery on open ([ADR 0019](docs/adr/0019-torn-tail-recovery-on-open.md)).
 - `pid:hostname` lock with stale-lock detection ([ADR 0010](docs/adr/0010-single-process-file-lock.md)).
 
 ### 0.2.1 — large databases (3GB+)
@@ -50,9 +49,19 @@ benchmarks against SQLite, LokiJS, lowdb and a JSON file.
 - `db.verify()` and the `verify` open option: decode every live document and
   report (or fail `open()` on) invalid ones, the check replay no longer does
   for unindexed collections ([ADR 0024](docs/adr/0024-document-verification.md)).
+
+### 0.3.0 — encryption, backup and batch recovery
+
 - Optional at-rest encryption, `encryptionKey` open option: AES-256-GCM per
   record payload, offset-bound, key rotation through `cloneToFile()`
   ([ADR 0025](docs/adr/0025-per-record-encryption-at-rest.md)).
+- `db.cloneToFile()`: compacted copy to a new file, for backups and exports
+  ([ADR 0014](docs/adr/0014-clone-to-new-file.md)).
+- Unfinished batches are removed from the log at `open()`, so later writes are no
+  longer lost ([ADR 0026](docs/adr/0026-uncommitted-batch-recovery.md)).
+- `compact()` no longer breaks a database whose index was recreated with a different
+  definition.
+- Continuous integration on GitHub Actions (Node 18 to 26, Linux and Windows).
 
 ## Next (V2) — performance and robustness
 

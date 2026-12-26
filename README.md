@@ -499,6 +499,28 @@ if (db.recovered) {
 
 ---
 
+## Upgrading
+
+**Back up your `.pdb` files before moving to a new minor or major version** (for
+example 0.2.x to 0.3.0). `open()` may repair a file, and a repair cannot be undone.
+Patch versions do not need a backup unless the [changelog](CHANGELOG.md) says so.
+
+1. Close the database (stop every process that uses it).
+2. Copy the file: `cp data.pdb data.backup.pdb`.
+3. Read the changelog entry of the new version, then upgrade.
+4. Open the database, check it with `db.verify()`, and keep the copy until you are
+   satisfied with the result.
+
+Make this copy **before the first `open()` with the new version**. `cloneToFile()` is
+meant for regular backups: it needs an open database, so any repair has already
+happened, and it leaves out the records that `compact()` would drop.
+
+**From 0.2.1 or earlier to 0.3.0:** this backup matters most if a process ever crashed,
+or a call threw, during `insertMany`, `updateMany` or `deleteMany`. See the
+[0.3.0 changelog](CHANGELOG.md#030--2026-12-26).
+
+---
+
 ## File locking
 
 `pocketDb()` creates a `.lock` file next to the database file. A second `pocketDb()` on the same path — from another process, or from the same process while the first handle is still open — will throw. Stale locks are detected and cleared automatically.
