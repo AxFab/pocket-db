@@ -45,7 +45,8 @@ same-named projects above) that they are worth stating plainly:
   write offset). `open()` detects and automatically recovers from exactly
   that case — truncating the file back to its last valid record and
   reporting `Database.recovered = true` — rather than failing to open. See
-  [ADR 0019](docs/adr/0019-torn-tail-recovery-on-open.md) and
+  [ADR 0019](docs/adr/0019-torn-tail-recovery-on-open.md),
+  [ADR 0026](docs/adr/0026-uncommitted-batch-recovery.md) (unfinished batches) and
   [docs/storage.md](docs/storage.md#corruption-policy). (Corruption in the
   *middle* of the log, not at the tail, is a separate, still-unimplemented
   problem and does still fail hard — this is disclosed, not hidden.)

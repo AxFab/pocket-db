@@ -10,9 +10,7 @@ import {
   DELETE_DOCUMENT_OPERATION,
   DROP_COLLECTION_OPERATION,
   DROP_INDEX_OPERATION,
-  PUT_DOCUMENT_OPERATION,
-  TRANSACTION_BEGIN_OPERATION,
-  TRANSACTION_COMMIT_OPERATION
+  PUT_DOCUMENT_OPERATION
 } from "../storage/constants.js";
 import { assertObjectIdHex, createObjectId, objectIdFromHex } from "../storage/document-id.js";
 import { decodePutDocumentPayload, encodeDeleteDocumentPayload, encodePutDocumentPayload } from "../storage/document-operation.js";
@@ -194,13 +192,11 @@ export class PocketCollection implements Collection {
 
     const offsets: number[] = [];
 
-    this.appendTransactionBegin();
-
-    for (const document of preparedDocuments) {
-      offsets.push(this.appendPutDocument(document.documentId, document.document));
-    }
-
-    this.appendTransactionCommit();
+    this.storage.appendTransaction(() => {
+      for (const document of preparedDocuments) {
+        offsets.push(this.appendPutDocument(document.documentId, document.document));
+      }
+    });
 
     preparedDocuments.forEach((document, index) => {
       this.applyPutDocument(document.id, offsets[index], document.document);
@@ -322,13 +318,11 @@ export class PocketCollection implements Collection {
 
     const offsets: number[] = [];
 
-    this.appendTransactionBegin();
-
-    for (const entry of updates) {
-      offsets.push(this.appendPutDocument(entry.documentId, entry.document));
-    }
-
-    this.appendTransactionCommit();
+    this.storage.appendTransaction(() => {
+      for (const entry of updates) {
+        offsets.push(this.appendPutDocument(entry.documentId, entry.document));
+      }
+    });
 
     updates.forEach((entry, index) => {
       this.applyPutDocument(entry.id, offsets[index], entry.document);
@@ -449,13 +443,11 @@ export class PocketCollection implements Collection {
       };
     }
 
-    this.appendTransactionBegin();
-
-    for (const id of existingIds) {
-      this.appendDeleteDocumentRecord(id);
-    }
-
-    this.appendTransactionCommit();
+    this.storage.appendTransaction(() => {
+      for (const id of existingIds) {
+        this.appendDeleteDocumentRecord(id);
+      }
+    });
 
     for (const id of existingIds) {
       this.deletePrimaryIndexEntry(id);
@@ -595,12 +587,20 @@ export class PocketCollection implements Collection {
    * @throws Error if a `unique` index holds a duplicated value. That can only
    *   come from a file written outside the normal write path (writes are
    *   checked before the append, ADR 0007); `open()` fails, as before.
+   *
+   * @param removeDuplicates Set when replay had to rebuild the log around an
+   *   abandoned batch (ADR 0026). Sessions that did not see each other's writes
+   *   may then have stored the same unique value. Instead of throwing, the most
+   *   recent document is kept and the others are deleted (`del1` appended).
+   * @returns Ids of the documents deleted by `removeDuplicates`.
    */
-  backfillIndexesAfterReplay(): void {
+  backfillIndexesAfterReplay(removeDuplicates = false): string[] {
     const definitions = this.indexManager.definitions;
 
+    const deletedIds: string[] = [];
+
     if (definitions.length === 0) {
-      return;
+      return deletedIds;
     }
 
     this.forEachLiveDocument((document, candidate) => {
@@ -608,10 +608,44 @@ export class PocketCollection implements Collection {
     }, "Invalid index backfill candidate: expected a put document operation.");
 
     for (const definition of definitions) {
-      if (definition.unique) {
-        this.assertNoDuplicate(definition.field);
+      if (!definition.unique) {
+        continue;
+      }
+
+      if (removeDuplicates) {
+        deletedIds.push(...this.deleteOlderDuplicates(definition.field));
+      }
+
+      this.assertNoDuplicate(definition.field);
+    }
+
+    return deletedIds;
+  }
+
+  /**
+   * For each value of the unique index on `field` shared by several documents,
+   * keeps the most recently written one and deletes the others.
+   * @returns The deleted ids.
+   */
+  private deleteOlderDuplicates(field: string): string[] {
+    const deletedIds: string[] = [];
+
+    for (
+      let duplicates = this.indexManager.findDuplicate(field);
+      duplicates;
+      duplicates = this.indexManager.findDuplicate(field)
+    ) {
+      const newestFirst = [...duplicates].sort(
+        (a, b) => this.primaryIndexOffsetFor(b)! - this.primaryIndexOffsetFor(a)!
+      );
+
+      for (const id of newestFirst.slice(1)) {
+        this.appendDeleteDocument(id);
+        deletedIds.push(id);
       }
     }
+
+    return deletedIds;
   }
 
   dropFromReplay(): void {
@@ -760,14 +794,6 @@ export class PocketCollection implements Collection {
       ...updateDocument(document as DocumentRecord, update),
       _id: document._id
     };
-  }
-
-  private appendTransactionBegin(): void {
-    this.storage.appendOperation(TRANSACTION_BEGIN_OPERATION, Buffer.alloc(0));
-  }
-
-  private appendTransactionCommit(): void {
-    this.storage.appendOperation(TRANSACTION_COMMIT_OPERATION, Buffer.alloc(0));
   }
 
   private applyPutDocument(id: string, offset: number, document: Record<string, unknown>): void {

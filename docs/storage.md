@@ -26,14 +26,14 @@ The replay rules are:
 - `hol0` is silently skipped; it has no effect on state.
 
 If the log ends after `txnb` without a `txnc`, the staged operations are
-silently discarded. This gives batch operations atomic replay semantics after a
+discarded and the file is truncated back to the `txnb`, so that later writes are
+not staged with them (see Corruption Policy below). This gives batch operations atomic replay semantics after a
 crash: either all operations in a batch are visible or none are.
 
 Replay fails hard if:
 - a document or index operation references an unknown collection id;
 - a CRC32 checksum does not match on a record that is *not* the last one in
   the file;
-- a `txnb` appears while a transaction is already open;
 - a `txnc` appears with no preceding `txnb`.
 
 The one exception is the trailing record: an incomplete or CRC-invalid record
@@ -65,7 +65,10 @@ state immediately.
 Batch operations (`insertMany`, `updateMany`, `deleteMany`) write a `txnb`
 record, then all individual records, then a `txnc` record, and only then update
 the in-memory state. If the process crashes between `txnb` and `txnc`, the
-partial batch is invisible on the next open.
+partial batch is invisible on the next open, which also removes it from the
+file. If an append throws in between (disk full, a value the encoder rejects such
+as a `BigInt` in JSON), the file is truncated back to the `txnb` and the error is
+rethrown: the batch has no effect, and later writes are safe.
 
 ## Document Storage
 
@@ -103,6 +106,18 @@ can log or surface it. `open()` itself also emits a `console.warn` naming the
 file and the number of bytes discarded. See
 [ADR 0019](adr/0019-torn-tail-recovery-on-open.md).
 
+**Uncommitted batches (implemented).** A crash during `insertMany`,
+`updateMany` or `deleteMany` leaves a `txnb` without its `txnc`. `open()`
+truncates the file back to the `txnb`, with the same `Database.recovered` and
+warning as above. In files written by 0.2.1 or earlier, later writes may follow
+the abandoned batch. `open()` then applies them from the first record that cannot
+belong to the batch (another kind of record, another collection, or a document
+already in the batch), skips the ones before it, and logs a warning until
+`compact()` is run. Later writes that look like the batch (for example `insertOne`
+into the same collection right after a crashed `insertMany`) cannot be told apart
+from it and are discarded with it. See
+[ADR 0026](adr/0026-uncommitted-batch-recovery.md).
+
 **Mid-log corruption (not implemented).** A CRC32 mismatch on a record that is
 *not* the last one in the file — a bad sector, a manually edited byte, bit rot
 — is a different, harder problem: silently discarding it could drop or
@@ -132,7 +147,7 @@ pocketDb(path, { durability: "relaxed" | "strict" })
 crash durability against an OS-level crash (a process crash is unaffected
 either way, since already-written bytes are in the OS page cache). Both modes
 provide atomic replay semantics for batches: uncommitted `txnb`/`txnc` records
-are ignored on reopen regardless of durability mode.
+are discarded on reopen regardless of durability mode.
 
 ## Compaction
 

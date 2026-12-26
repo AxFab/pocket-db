@@ -44,9 +44,12 @@ log, rather than as a separate staging file:
   mid-batch), replay silently discards every operation staged since that
   `txnb`. There is no partial application, no error, and no repair step —
   the batch simply never happened as far as the reopened database is
-  concerned.
-- Nesting is disallowed: a `txnb` while a transaction is already open, or a
-  `txnc` with no preceding `txnb`, both fail replay hard.
+  concerned. The `txnb` must also be removed from the log, otherwise it
+  swallows later writes: see [ADR 0026](0026-uncommitted-batch-recovery.md).
+- The writer never nests batches. A `txnc` with no preceding `txnb` fails
+  replay hard. A `txnb` while a transaction is already open means the previous
+  batch was abandoned (it failed replay hard until
+  [ADR 0026](0026-uncommitted-batch-recovery.md)).
 
 ## Consequences
 

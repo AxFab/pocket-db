@@ -1,8 +1,8 @@
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { pocketDb } from "../src/index.js";
 import {
@@ -11,7 +11,8 @@ import {
   OPERATION_CRC32_BYTES,
   OPERATION_HEADER_BYTES,
   OPERATION_IDENTIFIER_BYTES,
-  PUT_DOCUMENT_OPERATION
+  PUT_DOCUMENT_OPERATION,
+  TRANSACTION_BEGIN_OPERATION
 } from "../src/storage/constants.js";
 import { crc32 } from "../src/storage/crc32.js";
 import {
@@ -383,6 +384,98 @@ describe("encrypted database — tamper detection", () => {
     const reopened = pocketDb(path, { encryptionKey: key });
     assert.equal(reopened.recovered, true);
     assert.equal(reopened.collection("c").countDocuments(), 1);
+    reopened.close();
+  });
+});
+
+describe("encrypted database — uncommitted batches (ADR 0026)", () => {
+  /** An encrypted txnb/txnc record: envelope (12 bytes) + nonce and tag (28 bytes). */
+  const ENCRYPTED_MARKER_BYTES = 12 + ENCRYPTION_OVERHEAD_BYTES;
+  const batches: Record<string, (db: ReturnType<typeof pocketDb>) => void> = {
+    insertMany: (db) => db.collection("items").insertMany([{ n: 7 }, { n: 8 }]),
+    updateMany: (db) => db.collection("items").updateMany({}, { $inc: { n: 5 } }),
+    deleteMany: (db) => db.collection("items").deleteMany({})
+  };
+
+  /** Sorted `n` values of `items`. */
+  function values(db: ReturnType<typeof pocketDb>): unknown[] {
+    return db.collection("items").find().toArray().map((document) => document.n).sort();
+  }
+
+  for (const batch of Object.keys(batches)) {
+    for (const cutBytes of [ENCRYPTED_MARKER_BYTES, 5, ENCRYPTED_MARKER_BYTES + 6]) {
+      it(`${batch}, ${cutBytes} bytes missing: discards the batch from peeked identities and keeps later writes`, () => {
+        mock.method(console, "warn", () => undefined);
+        const path = join(createTempDirectory(), "batch.pdb");
+        const key = rawKey();
+        const db = pocketDb(path, { encryptionKey: key });
+        db.collection("items").insertMany([{ n: 1 }, { n: 2 }, { n: 3 }]);
+        const sizeBefore = db.stats().sizeOnDisk;
+        batches[batch](db);
+        db.close();
+        truncateSync(path, statSync(path).size - cutBytes);
+
+        const reopened = pocketDb(path, { encryptionKey: key });
+        assert.equal(reopened.recovered, true);
+        assert.equal(reopened.stats().sizeOnDisk, sizeBefore);
+        assert.deepEqual(values(reopened), [1, 2, 3]);
+        reopened.collection("items").insertMany([{ n: 4 }, { n: 5 }]);
+        reopened.close();
+
+        const again = pocketDb(path, { encryptionKey: key });
+        assert.equal(again.recovered, false);
+        assert.deepEqual(values(again), [1, 2, 3, 4, 5]);
+        assert.equal(again.verify().ok, true);
+        again.close();
+        mock.restoreAll();
+      });
+    }
+  }
+
+  it("discards a lone sealed txnb", () => {
+    mock.method(console, "warn", () => undefined);
+    const path = join(createTempDirectory(), "lone.pdb");
+    const key = rawKey();
+    const db = pocketDb(path, { encryptionKey: key });
+    db.collection("items").insertOne({ n: 1 });
+    db.close();
+    const storage = FileStorage.open(path, "relaxed", undefined, undefined, { key });
+    storage.appendOperation(TRANSACTION_BEGIN_OPERATION, Buffer.alloc(0));
+    storage.close();
+
+    const reopened = pocketDb(path, { encryptionKey: key });
+    assert.equal(reopened.recovered, true);
+    reopened.collection("items").insertOne({ n: 2 });
+    reopened.close();
+    const again = pocketDb(path, { encryptionKey: key });
+    assert.deepEqual(values(again), [1, 2]);
+    again.close();
+    mock.restoreAll();
+  });
+
+  it("rolls the file back when an append fails mid-batch", () => {
+    const path = join(createTempDirectory(), "rollback.pdb");
+    const key = rawKey();
+    const db = pocketDb(path, { encryptionKey: key });
+    db.collection("items").insertMany([{ n: 1 }]);
+    const sizeBefore = db.stats().sizeOnDisk;
+    let calls = 0;
+    const original = FileStorage.prototype.appendOperation;
+    mock.method(FileStorage.prototype, "appendOperation", function (this: FileStorage, id: Buffer, payload: Buffer) {
+      calls += 1;
+      if (calls === 3) throw new Error("disk full");
+      return original.call(this, id, payload);
+    });
+
+    assert.throws(() => db.collection("items").insertMany([{ n: 2 }, { n: 3 }, { n: 4 }]), /disk full/);
+    mock.restoreAll();
+    assert.equal(db.stats().sizeOnDisk, sizeBefore);
+    db.collection("items").insertOne({ n: 5 });
+    db.close();
+
+    const reopened = pocketDb(path, { encryptionKey: key });
+    assert.equal(reopened.recovered, false);
+    assert.deepEqual(values(reopened), [1, 5]);
     reopened.close();
   });
 });
