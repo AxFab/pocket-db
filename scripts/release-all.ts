@@ -386,11 +386,16 @@ function runScripts(checkout: Checkout, workDirectory: string, candidate?: strin
 
 /** Packs a clone and returns the path of the package. */
 function pack(clone: string, workDirectory: string): string {
-  const [{ filename }] = JSON.parse(
-    npm(clone, "pack", "--ignore-scripts", "--json", "--pack-destination", workDirectory)
-  ) as Array<{ filename: string }>;
-  // Some npm versions report a scoped package as "@axfab/pocket-db-0.4.0.tgz".
-  return join(workDirectory, filename.replace(/^@/, "").replace("/", "-"));
+  const directory = mkdtempSync(join(workDirectory, "pack-"));
+  npm(clone, "pack", "--ignore-scripts", "--pack-destination", directory);
+  // Not read from `npm pack --json`: npm 12 does not give the same structure as npm 10.
+  const tarball = readdirSync(directory).find((file) => file.endsWith(".tgz"));
+
+  if (tarball === undefined) {
+    throw new Error("npm pack did not write a package.");
+  }
+
+  return join(directory, tarball);
 }
 
 /** Installs a package in an empty folder and checks that its command gives the expected version. */
