@@ -1,6 +1,6 @@
 {
   "name": "@axfab/pocket-db",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "description": "Schema-less, persistent document database for Node.js local tools: one file, MongoDB-style API, no server, zero native dependencies. Append-only crash-safe writes; only indexes live in memory, so data can outgrow RAM. A NeDB alternative.",
   "type": "module",
