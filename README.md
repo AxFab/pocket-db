@@ -160,8 +160,8 @@ const admins = db.collection("users").find({ role: "admin" }).toArray();
 ```
 
 See the **[NeDB migration guide](docs/migrating-from-nedb.md)** for the full API
-mapping, the differences to watch for (no dot notation, `_id` format, upserts,
-index types) and a one-shot migration script.
+mapping, the differences to watch for (`_id` format, upserts, index types) and a
+one-shot migration script.
 
 ---
 
@@ -310,6 +310,10 @@ users.find({ status: { $not: { $eq: "banned" } } });
 posts.find({ tags: "typescript" });
 posts.find({ scores: { $gt: 90 } });
 
+// Nested fields, with dot notation (see docs/query.md#nested-fields-dot-notation)
+users.find({ "address.city": "Paris" });
+orders.find({ "items.price": { $gt: 100 } });   // any object of the items array
+
 // OR
 users.find({ $or: [{ role: "admin" }, { role: "editor" }] });
 
@@ -342,7 +346,7 @@ Updates are expressed as operator objects applied to the current document.
 
 ```ts
 users.updateOne(id, {
-  $set: { role: "editor" },
+  $set: { role: "editor", "address.city": "Lyon" },
   $inc: { loginCount: 1 },
   $mul: { score: 1.1 },
   $currentDate: { lastLogin: true },
@@ -352,8 +356,8 @@ users.updateOne(id, {
 ```
 
 As in MongoDB, `$inc`, `$mul`, `$min`, `$max`, `$push` and `$addToSet` create the
-field when it is missing. Field names are top-level: dot notation
-(`"address.city"`) is not supported. See [docs/query.md](docs/query.md#update-operators).
+field when it is missing. Dot notation (`"address.city"`) changes one nested field
+and creates the missing parent objects. See [docs/query.md](docs/query.md#update-operators).
 
 `_id` is immutable and cannot be modified by any update operator.
 

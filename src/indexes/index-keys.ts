@@ -1,4 +1,4 @@
-import type { DocumentValue } from "../search/index.js";
+import { resolveFieldValues, type DocumentRecord, type DocumentValue, type FieldPath } from "../search/index.js";
 
 /**
  * Extracts the index keys a field value contributes to a single-type index.
@@ -32,4 +32,28 @@ export function collectIndexKeys<T extends string | number>(
   }
 
   return accepts(value) ? [value] : [];
+}
+
+/**
+ * Index keys of `field` in `document`: {@link collectIndexKeys} for a plain name,
+ * and the union of the keys of every value found for a dotted path (ADR 0027), so
+ * `"items.price"` over an array of objects is multikey like an array of numbers.
+ */
+export function collectFieldKeys<T extends string | number>(
+  document: DocumentRecord,
+  field: string,
+  path: FieldPath | undefined,
+  accepts: (candidate: unknown) => candidate is T
+): T[] {
+  if (path === undefined) {
+    return collectIndexKeys(document[field], accepts);
+  }
+
+  const values = resolveFieldValues(document, field, path);
+
+  if (values.length <= 1) {
+    return collectIndexKeys(values[0], accepts);
+  }
+
+  return Array.from(new Set(values.flatMap((value) => collectIndexKeys(value, accepts))));
 }

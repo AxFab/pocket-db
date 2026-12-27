@@ -391,14 +391,17 @@ export interface Collection {
 
   replaceOne(document: Record<string, unknown> & { _id: string }): ReplaceOneResult;
 
+  /** Updates one document. Field names of `update` may use dot notation (`"address.city"`). */
   updateOne(id: string, update: UpdateExpression): UpdateResult;
 
   updateOne(query: Record<string, unknown>, update: UpdateExpression): UpdateResult;
 
   updateMany(query: Record<string, unknown>, update: UpdateExpression): UpdateResult;
 
+  /** Creates an index on `field`, a top-level or nested field (`"address.city"`). */
   createIndex(field: string, options: CreateIndexOptions): CreateIndexResult;
 
+  /** Finds documents. Field names may use dot notation (`{ "address.city": "Paris" }`). */
   find(query?: Record<string, unknown>): Cursor;
 
   findOne(query?: Record<string, unknown>): Record<string, unknown> | null;
@@ -465,7 +468,7 @@ export interface Cursor {
   /**
    * Specifies the sort order for the cursor results.
    *
-   * `spec` is a map of field names to direction: `1` for ascending, `-1`
+   * `spec` is a map of field names (dot notation allowed) to direction: `1` for ascending, `-1`
    * for descending. Fields are applied left-to-right as a tie-breaker chain.
    * Maximum of 4 sort fields.
    *

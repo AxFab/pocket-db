@@ -31,6 +31,7 @@ made, and what they trade off against.
 | [0024](0024-document-verification.md) | Document Bodies Are Verified on Demand by `db.verify()` or the `verify` Open Option | Accepted |
 | [0025](0025-per-record-encryption-at-rest.md) | Optional At-Rest Encryption, One AES-256-GCM Seal per Record Payload | Accepted |
 | [0026](0026-uncommitted-batch-recovery.md) | An Uncommitted Batch Is Removed from the Log, Not Only Ignored on Replay | Accepted |
+| [0027](0027-dot-notation.md) | Dot Notation Resolves a Path at Evaluation Time; a Literal Dotted Key Wins | Accepted |
 
 See also the spec-level docs these ADRs reference: [storage.md](../storage.md),
 [file-format.md](../file-format.md), [indexes.md](../indexes.md),

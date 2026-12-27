@@ -4,7 +4,7 @@ import {
   type SecondaryIndexDefinition,
   type SecondaryIndexType
 } from "../indexes/index.js";
-import { compileQuery, updateDocument, valuesEqual, type DocumentRecord, type DocumentValue, type Query, type UpdateExpression } from "../search/index.js";
+import { compileQuery, parseFieldPath, resolveFieldValues, updateDocument, valuesEqual, type DocumentRecord, type DocumentValue, type Query, type UpdateExpression } from "../search/index.js";
 import {
   CREATE_INDEX_OPERATION,
   DELETE_DOCUMENT_OPERATION,
@@ -367,7 +367,8 @@ export class PocketCollection implements Collection {
    * equality for arrays and objects) — so two documents with, say,
    * `{ tags: ["a"] }` and `{ tags: ["a"] }` contribute one distinct value,
    * while `{ tags: ["a"] }` and `{ tags: ["b"] }` contribute two. Documents
-   * where `field` is missing do not contribute a value.
+   * where `field` is missing do not contribute a value. A dotted path that
+   * crosses an array of objects contributes the value of each object.
    *
    * Stops reading further documents and throws as soon as the number of
    * distinct values would exceed `options.limit` (default {@link
@@ -381,24 +382,21 @@ export class PocketCollection implements Collection {
     assertPositiveIntegerLimit(limit);
 
     const cursor = this.find(query);
+    const path = parseFieldPath(field);
     const values: DocumentValue[] = [];
 
     for (let document = cursor.next(); document !== null; document = cursor.next()) {
-      if (!Object.hasOwn(document, field)) {
-        continue;
+      for (const value of resolveFieldValues(document as DocumentRecord, field, path) as DocumentValue[]) {
+        if (values.some((existing) => valuesEqual(existing, value))) {
+          continue;
+        }
+
+        if (values.length >= limit) {
+          throw new Error(`Too many distinct values for field "${field}" (limit: ${limit}).`);
+        }
+
+        values.push(value);
       }
-
-      const value = document[field] as DocumentValue;
-
-      if (values.some((existing) => valuesEqual(existing, value))) {
-        continue;
-      }
-
-      if (values.length >= limit) {
-        throw new Error(`Too many distinct values for field "${field}" (limit: ${limit}).`);
-      }
-
-      values.push(value);
     }
 
     return values;
@@ -586,7 +584,10 @@ export class PocketCollection implements Collection {
    *
    * @throws Error if a `unique` index holds a duplicated value. That can only
    *   come from a file written outside the normal write path (writes are
-   *   checked before the append, ADR 0007); `open()` fails, as before.
+   *   checked before the append, ADR 0007); `open()` fails, as before. An index
+   *   that depends on dot notation only warns: versions up to 0.3.1 took its
+   *   names literally and did not enforce it, so failing here would lock the
+   *   user out of a valid file, and deleting would lose documents (ADR 0027).
    *
    * @param removeDuplicates Set when replay had to rebuild the log around an
    *   abandoned batch (ADR 0026). Sessions that did not see each other's writes
@@ -612,6 +613,11 @@ export class PocketCollection implements Collection {
         continue;
       }
 
+      if (this.indexManager.dependsOnFieldPath(definition.field)) {
+        this.warnAboutDuplicate(definition.field);
+        continue;
+      }
+
       if (removeDuplicates) {
         deletedIds.push(...this.deleteOlderDuplicates(definition.field));
       }
@@ -620,6 +626,19 @@ export class PocketCollection implements Collection {
     }
 
     return deletedIds;
+  }
+
+  /** Logs a warning if the unique index on `field` holds a value shared by several documents. */
+  private warnAboutDuplicate(field: string): void {
+    const duplicateIds = this.indexManager.findDuplicate(field);
+
+    if (duplicateIds) {
+      console.warn(
+        `pocket-db: documents ${duplicateIds.map((id) => `"${id}"`).join(", ")} of collection "${this.name}" share ` +
+        `a value of the unique index on "${field}". Versions up to 0.3.1 did not support dot notation and did not ` +
+        `enforce this index. New writes are checked; correct these documents to remove this warning.`
+      );
+    }
   }
 
   /**
@@ -812,6 +831,12 @@ export class PocketCollection implements Collection {
     partialFilterExpression?: Query
   ): SecondaryIndexDefinition {
     assertIndexField(field);
+
+    if (isQueryObject(partialFilterExpression)) {
+      // Refuses unknown operators; the index itself accepts them, for old files.
+      compileQuery(partialFilterExpression);
+    }
+
     const isNewIndex = !this.indexManager.hasIndex(field);
     const definition = this.indexManager.createIndex(field, type, unique, partialFilterExpression);
 
@@ -1001,6 +1026,10 @@ function assertUniqueBatchIds(ids: string[]): void {
 
 function isEmptyUpdate(update: UpdateExpression): boolean {
   return Object.keys(update).length === 0;
+}
+
+function isQueryObject(value: unknown): value is Query {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function assertIndexField(field: string): void {

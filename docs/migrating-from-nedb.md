@@ -46,23 +46,18 @@ Query operators (`$lt`, `$lte`, `$gt`, `$gte`, `$in`, `$nin`, `$ne`,
 (`$set`, `$unset`, `$inc`, `$push`, `$addToSet`, `$pop`, `$pull`, `$min`,
 `$max`) keep their names and, apart from the differences below, their meaning.
 As in NeDB, `$inc`, `$min`, `$max`, `$push` and `$addToSet` create a missing
-field.
+field, and [dot notation](query.md#nested-fields-dot-notation) works in queries,
+updates, sorts and indexes.
 
 ## Differences to watch for
 
-- **No dot notation.** pocket-db reads `"address.city"` as the name of a
-  top-level field. As a query, it does not find `{ address: { city: "Paris" } }`;
-  in `$set`, it adds a separate `"address.city"` key. Neither one throws, so
-  search your code for dotted names before you migrate. Copy the nested fields
-  you query on to the top level (`addressCity`), and update a nested value by
-  setting the whole object:
-  `$set: { address: { ...user.address, city: "Paris" } }`.
 - **`$not` applies to one field.** Replace NeDB's `{ $not: { role: "admin" } }`
-  with `{ $nor: [{ role: "admin" }] }`. A top-level `$not` matches nothing.
+  with `{ $nor: [{ role: "admin" }] }`. A top-level `$not` throws.
 - **Arrays.** `{ tags: { $ne: "red" } }` and `{ tags: { $nin: ["red"] } }`
   exclude every document whose array contains `"red"`, as in MongoDB; NeDB keeps
-  it if another element differs. `$regex` tests string fields, not the elements
-  of an array. `{ tags: { $exists: true } }` matches an empty array.
+  it if another element differs. The same goes for a path into an array of
+  objects (`"items.sku"`). `$regex` tests string fields, not the elements of an
+  array. `{ tags: { $exists: true } }` matches an empty array.
 - **Object equality.** `{ size: { w: 1, h: 2 } }` only matches an object whose
   keys are in the same order.
 - **`_id` format.** pocket-db accepts a custom `_id` only in its 24-hex

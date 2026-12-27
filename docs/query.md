@@ -216,6 +216,37 @@ collection.find({ tags: { $ne: "red" } })       // does NOT match: it contains "
 whose `tags` array contains `"x"`. Update expressions are unaffected (`$pull`
 still tests individual elements with plain value semantics).
 
+### Nested fields (dot notation)
+
+A dotted name reads a field inside an object or an array. It works in queries,
+`sort()`, `distinct()`, `createIndex()`, partial filters and updates.
+
+```ts
+// { address: { city: "Paris" }, items: [{ sku: "a", price: 3 }, { sku: "b", price: 8 }] }
+collection.find({ "address.city": "Paris" })
+collection.find({ "items.0.sku": "a" })             // element at position 0
+collection.find({ "items.sku": "b" })               // any object of the array
+collection.find({ "items.price": { $gt: 5 } })
+collection.find({ "items.sku": { $ne: "b" } })      // does NOT match: one item is "b"
+collection.find().sort({ "address.city": 1 })
+```
+
+- On an array, a name made of digits is a position. Any other name is read in
+  every object of the array, and the operators match when one of the values
+  matches; `$ne`, `$nin` and `$not` are the negations, as for [array
+  fields](#array-fields).
+- Conditions on two fields of the same array may be met by two different
+  objects: `{ "items.sku": "a", "items.price": 8 }` matches the document above.
+  `$elemMatch` is not supported.
+- A path that leads nowhere is a missing field: it matches `$exists: false`,
+  `$ne` and `$nin`, and not `null`.
+- `sort()` needs one value per document: a path that has to search an array
+  throws. Give a position (`"items.0.price"`).
+- If a document has a top-level key literally named `"address.city"`, that key is
+  used instead of the path, for reads and updates.
+
+See [ADR 0027](adr/0027-dot-notation.md).
+
 ## Query Compilation
 
 `compileQuery(query)` converts the raw query object into a tree of
@@ -227,8 +258,11 @@ CompiledQuery = AndPredicate | OrPredicate | NorPredicate | FieldPredicate
 AndPredicate   = { type: "and"; predicates: CompiledQuery[] }
 OrPredicate    = { type: "or"; predicates: CompiledQuery[] }
 NorPredicate   = { type: "nor"; predicates: CompiledQuery[] }
-FieldPredicate = { type: "field"; field: string; operators: FieldOperator[] }
+FieldPredicate = { type: "field"; field: string; path?: string[]; operators: FieldOperator[] }
 ```
+
+`path` holds the segments of a dotted name. A `$`-prefixed key at the top level
+other than `$and`, `$or` and `$nor` throws.
 
 Top-level query fields are combined into a single `AndPredicate`; `$or` and
 `$nor` each compile to their own node wrapping their sub-queries (which are
@@ -342,7 +376,8 @@ collection.distinct("tags")
 // -> [["a", "b"], ["a", "c"]]
 ```
 
-Documents where `field` is missing do not contribute a value. `distinct`
+With a path into an array of objects (`"items.price"`), each object contributes
+its value. Documents where `field` is missing do not contribute a value. `distinct`
 reuses `find(query)` internally, so a secondary index on `field` (or on a
 field used in `query`) narrows candidates exactly as it would for a normal
 query — see [indexes.md](indexes.md).
@@ -372,10 +407,23 @@ operators throw immediately.
 is missing, as in MongoDB. They throw when the field holds a value of another
 type, `null` included.
 
-Field names are top-level: dot notation is not supported. `$set` with
-`"address.city"` writes a field with that literal name, and the operators above
-refuse to create one. To update a nested value, set the whole object:
-`$set: { address: { ...user.address, city: "Paris" } }`.
+Every operator accepts [dot notation](#nested-fields-dot-notation) and then
+changes only the nested field. An update designates exactly one place:
+
+```ts
+collection.updateOne(id, { $set: { "address.city": "Lyon" } })  // keeps the rest of address
+collection.updateOne(id, { $inc: { "stats.views": 1 } })        // creates stats if it is missing
+collection.updateOne(id, { $set: { "items.1.price": 9 } })      // element at position 1
+collection.updateOne(id, { $unset: { "items.0": 1 } })          // becomes null; the others do not move
+```
+
+These updates throw, and nothing is written:
+
+- a parent is not an object (`"name.first"` when `name` is a string or `null`);
+- a parent is an array and the path does not give a position (`"items.price"`).
+  The positional operators `$` and `$[]` are not supported;
+- the position is past the end of the array. The position right after the last
+  element appends.
 
 ### `$set`
 

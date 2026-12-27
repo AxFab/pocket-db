@@ -39,12 +39,34 @@ const DOCUMENTS = [
   { n: 10, f: ["b", null] },
   { n: 11, f: "b", kind: "x" },
   { n: 12, f: 7, kind: "x" },
-  { n: 13, f: ["a"], kind: "x" }
+  { n: 13, f: ["a"], kind: "x" },
+  // Matches { $gt: 5, $lt: 8 } with two different elements, none in between.
+  { n: 14, f: [1, 5, 9] },
+  { n: 15, f: [3, 8], kind: "x" }
+];
+
+/** The same values one level down, alone or spread over the objects of an array (dot notation, ADR 0027). */
+const NESTED_DOCUMENTS = [
+  ...DOCUMENTS.map(({ n, f, kind }) => ({ n, kind, o: f === undefined ? {} : { f } })),
+  ...DOCUMENTS.map(({ n, f, kind }) => ({
+    n: n + 100,
+    kind,
+    o: Array.isArray(f) ? f.map((value) => ({ f: value })) : [{ f: f ?? "a" }, { other: 1 }, 5]
+  })),
+  { n: 200, "o.f": "a", o: { f: 7 } },
+  { n: 201, o: "a" }
 ];
 
 const OPERANDS: unknown[] = ["a", "b", "zzz", 5, 7, 7.5, 0, null, ["a", "b"], ["a"], { k: 1 }, true];
 
-function buildQueries(): Query[] {
+function buildQueries(field: string): Query[] {
+  return buildFlatQueries().map((query) => {
+    const text = JSON.stringify(query, (_key, value) => (value === undefined ? null : value));
+    return JSON.parse(text.replaceAll('"f":', `"${field}":`)) as Query;
+  });
+}
+
+function buildFlatQueries(): Query[] {
   const queries: Query[] = [];
 
   for (const operand of OPERANDS) {
@@ -61,6 +83,8 @@ function buildQueries(): Query[] {
   }
 
   queries.push({ f: { $gt: 5, $lt: 8 } });
+  queries.push({ f: { $gte: 6, $lte: 7 } });
+  queries.push({ f: { $eq: 8, $lt: 4 } });
   queries.push({ f: { $in: [] } });
   queries.push({ f: { $exists: true } });
   queries.push({ $or: [{ f: "a" }, { f: 5 }] });
@@ -88,17 +112,22 @@ describe("creating an index never changes find() results", () => {
     { label: "partial string index excluding most documents", type: "string", options: { partialFilterExpression: { kind: { $exists: false } } } }
   ];
 
-  for (const variant of variants) {
-    it(`${variant.label}`, () => {
+  const datasets = [
+    { field: "f", documents: DOCUMENTS as object[] },
+    { field: "o.f", documents: NESTED_DOCUMENTS as object[] }
+  ];
+
+  for (const { variant, field, documents } of variants.flatMap((v) => datasets.map((d) => ({ variant: v, ...d })))) {
+    it(`${variant.label} on "${field}"`, () => {
       const directory = mkdtempSync(join(tmpdir(), "pocket-db-"));
       tempDirectories.push(directory);
       const db = pocketDb({ path: join(directory, "test.pdb") });
       const collection = db.collection("items");
-      collection.insertMany(DOCUMENTS);
-      const queries = buildQueries();
+      collection.insertMany(documents as Record<string, unknown>[]);
+      const queries = buildQueries(field);
 
       const expected = resultsFor(collection, queries);
-      collection.createIndex("f", { type: variant.type, ...variant.options });
+      collection.createIndex(field, { type: variant.type, ...variant.options });
       const actual = resultsFor(collection, queries);
 
       queries.forEach((query, position) => {

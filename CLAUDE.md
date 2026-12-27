@@ -24,11 +24,12 @@ npm run bench:recovery --workspace benchmarks # open() after a crash mid-batch v
 npm run lint         # eslint .
 npm run check:dist   # fail if dist/ does not match src/
 npm run release      # lint, test, build, check the package, publish (add `-- --dry-run` to rehearse)
+npm run release:all  # check pocket-db and its companions together (`-- --publish` to release, `-- --align` to update them)
 ```
 
 CI (`.github/workflows/ci.yml`, GitHub Actions) runs `npm run lint`, `npm test` on Node 18/20/22/24/26 (plus Node 26 on Windows) and `npm run build` with an ESM/CJS load smoke test, on pushes and PRs to `develop`/`main`. Dependencies are installed with `npm ci --ignore-scripts` (skips better-sqlite3's native build, only needed by benchmarks). Keep the `npm test` glob unquoted: Node 18/20 do not expand globs themselves.
 
-Publishing goes through `npm run release` (`scripts/release.ts`) only. `package.json` is `"private": true` on purpose, so a plain `npm publish` fails: with `ignore-scripts=true` npm skips `prepack`, which is how 0.3.0 was published with a stale `dist/`. Do not move these checks into npm hooks.
+Publishing goes through `npm run release` (`scripts/release.ts`) only, usually started by `npm run release:all -- --publish` (`scripts/release-all.ts`; decisions in `scripts/release-plan.ts`, tested by `tests/release-plan.test.ts`), which also covers pocket-shell, pocket-desk and pocket-examples: same major.minor everywhere, tests in fresh clones, tags. It never commits. `package.json` is `"private": true` on purpose, so a plain `npm publish` fails: with `ignore-scripts=true` npm skips `prepack`, which is how 0.3.0 was published with a stale `dist/`. Do not move these checks into npm hooks.
 
 To run a single test file:
 ```bash
@@ -176,7 +177,9 @@ Supported query operators: `$eq` (implicit from bare value), `$ne`, `$gt`, `$gte
 
 `$type` matches a field by its JSON type. The operand is a single type name or an array of names (matches if any). Accepted names: `null`, `boolean` (alias `bool`), `number`, `string`, `array`, `object` — `array`/`object`/`null` are kept distinct. A missing field never matches. Always evaluated in the residual pass (no index support).
 
-Unsupported operators throw at compile time.
+Unsupported operators throw at compile time, including any `$`-prefixed top-level key other than `$and`/`$or`/`$nor` (`compileQuery(query, { allowUnknownOperators: true })` is reserved for partial filters read back from a file, which must keep opening).
+
+**Dot notation** (`src/search/field-path.ts`, [ADR 0027](docs/adr/0027-dot-notation.md)): every reader of a field (evaluator, index keys, sort, distinct) and every update operator goes through this module — never read `document[field]` directly for a user-supplied name. A plain name keeps its fast path; a dotted one is split once (`FieldPredicate.path`, `SortField.path`, index constructor). A top-level key equal to the whole name wins over the path. `resolveFieldValues` may return several values (array of objects on the path): positive operators match if any value does, `$ne`/`$nin`/`$not` are negations (`evaluatePathOperator`). Updates (`readField`/`writeField`/`removeField`) designate one place, copy every container on the path, and throw rather than guess (scalar parent, array without a position, position past the end, `$`, `__proto__`). A `unique` index that depends on a path only warns about duplicates at open (`IndexManager.dependsOnFieldPath`), because versions up to 0.3.1 did not enforce it.
 
 `$regex` accepts a pattern string (flags via `$options`), a `RegExp` instance (flags on the RegExp; mutually exclusive with `$options`), or a bare `RegExp` condition as shorthand. Allowed flags: `i`, `m`, `s`, `u` — `g` and `y` throw at compile time because they make `RegExp.test` stateful. Matches string values only; always evaluated in the residual pass (no index support).
 
@@ -205,7 +208,7 @@ type CompiledQuery = AndPredicate | OrPredicate | NorPredicate | FieldPredicate
 Supported: `$set`, `$unset`, `$min`, `$max`, `$inc`, `$mul`, `$rename`, `$currentDate`, `$push`, `$addToSet`, `$pop`, `$pull`, `$pullAll`.
 Unsupported operators throw. `_id` is immutable — `$set`, `$unset`, `$currentDate`, and `$rename` (as source or target) on `_id` all throw (enforced by `assertUpdateDoesNotMutateId` in `collection.ts`).
 
-Semantics: `$inc`/`$mul`/`$min`/`$max` apply to a number field and `$push`/`$addToSet` to an array field; when the field is **missing** they create it, like MongoDB (`$inc`/`$min`/`$max` → the operand, `$mul` → `0`, `$push`/`$addToSet` → a one-element array). `null` is a value, not a missing field: it throws like any other wrong type. There is no dot notation (queries and updates read top-level fields only), so these operators refuse a missing dotted name (`isMissingField`) instead of creating a literal `"a.b"` key. `$pop`, `$pull` and `$pullAll` still require an existing array field. `$rename` with a missing source is a no-op; an existing target is overwritten. `$currentDate`: `true` / `{ $type: "date" }` → ISO-8601 string, `{ $type: "timestamp" }` → epoch ms. `$pull` accepts a literal (deep equality) or a field operator expression (e.g. `{ $gte: 5 }`) evaluated per array element. `$pop` takes `1` (last) or `-1` (first); empty arrays are a no-op.
+Semantics: `$inc`/`$mul`/`$min`/`$max` apply to a number field and `$push`/`$addToSet` to an array field; when the field is **missing** they create it, like MongoDB (`$inc`/`$min`/`$max` → the operand, `$mul` → `0`, `$push`/`$addToSet` → a one-element array). `null` is a value, not a missing field: it throws like any other wrong type. `$pop`, `$pull` and `$pullAll` still require an existing array field. `$rename` with a missing source is a no-op; an existing target is overwritten. `$currentDate`: `true` / `{ $type: "date" }` → ISO-8601 string, `{ $type: "timestamp" }` → epoch ms. `$pull` accepts a literal (deep equality) or a field operator expression (e.g. `{ $gte: 5 }`) evaluated per array element. `$pop` takes `1` (last) or `-1` (first); empty arrays are a no-op.
 
 ### Secondary Indexes (`src/indexes/`)
 
@@ -214,6 +217,8 @@ Semantics: `$inc`/`$mul`/`$min`/`$max` apply to a number field and `$push`/`$add
 **`NumberIndex`**: maps `number field value → Map<id, candidate>` with a maintained sorted array for range queries. Skips non-finite numbers; indexes each distinct finite-number element of an array field (multikey). Answers `$eq`, `$in`, `$gt`, `$gte`, `$lt`, `$lte` predicates.
 
 **An index only answers operands of its own type.** `scan()` returns `null` (planner falls back to a scan) when any `$eq`/`$in`/range operand is not a string (`StringIndex`) / finite number (`NumberIndex`) — such a value can match documents the index does not hold (a scalar of another type, an array containing it), so "no candidates" would be wrong. `tests/index-equivalence.test.ts` guards that creating an index never changes `find()` results.
+
+**Several operators on a multikey document.** Each operator of a condition is evaluated on its own, so `{ $gt: 4, $lt: 6 }` matches `[3, 8]`; `NumberIndex.addMultikeyMatches` adds the documents with several keys that the single-key range scan cannot see.
 
 **Multikey** is automatic (no option, no `idx1` change; `collectIndexKeys` in `index-keys.ts` does the fan-out, one level deep, de-duplicated). It is only sound because the query evaluator has MongoDB-style array semantics for every field (see Query Evaluation): any element matching satisfies `$eq`/`$in`/`$gt`/`$gte`/`$lt`/`$lte`, `$ne`/`$nin` are their negations. `SecondaryIndex.keysFor(document)` returns the keys a document is stored under (used by the unique checks); `unique` is per element.
 
@@ -324,6 +329,7 @@ pocketDb("./data.pdb")
 - Query operators: `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`, `$nin`, `$exists`, `$type`, `$regex`/`$options`, `$not`, `$and`, `$or`, `$nor`
 - Secondary indexes: `StringIndex` (`$eq`, `$in`) and `NumberIndex` (`$eq`, `$in`, `$gt`, `$gte`, `$lt`, `$lte`), multikey over array fields (automatic) and partial (`partialFilterExpression`) — see [ADR 0020](docs/adr/0020-multikey-and-partial-indexes.md)
 - Unique indexes: `createIndex(field, { type, unique: true })`, enforced on `insertOne`/`insertMany`/`replaceOne`/`updateOne`/`updateMany`
+- Dot notation in queries, updates, `sort()`, `distinct()`, indexes and partial filters (ADR 0027)
 - `count()` on cursor, `countDocuments()` on collection
 - `distinct(field, query?, options?)` on collection (deep-equality dedup, configurable value-count limit, default 100)
 - `sort()` on cursor (up to 4 fields, ascending/descending, stable missing-value semantics)
@@ -374,6 +380,8 @@ Document verification is covered by `tests/verify.test.ts`: healthy report and p
 The end-of-replay backfill is covered by `tests/replay-index-backfill.test.ts`: index contents after a reopen must equal the contents maintained at runtime (index created before/after the documents, drop + re-create with another type, partial, multikey, dropped and re-created collection, after `compact()`), the backfill reads each live document once whatever the number of indexes, a unique conflict fails `open()` and releases the lock, and an undecodable document only fails `open()` in an indexed collection.
 
 Windowed reads are covered by `tests/cursor-windowed-read.test.ts` (it wraps the collection's `FileStorage.readRawBytes`/`readOperationAtOffset` to assert bytes read: `findOne()` reads at most the first window, scattered selective queries read only their records, scan windows grow and stay within `maxReadBytes`, windows are read in ascending file order, index backfill and compaction refresh, `maxReadBytes` validation) and by the `createRecordReader` block of `tests/file-storage.test.ts` (gap rule, spilled records, records larger than `maxReadBytes`, out-of-order access). Tests must not rely on unsorted `find()` order: use `sort()` or compare sets.
+
+Dot notation is covered by `tests/dot-notation.test.ts` (query and update rules, refused updates, no mutation of the source, literal keys, sort/distinct/unique/partial/compact through the API, and files written before 0.3.2) and by the `"o.f"` dataset of `tests/index-equivalence.test.ts`.
 
 `tests/readme.test.ts` runs the introduction and "Quick start" examples of `README.md` word for word against `src/` (only the import is redirected). Keep both blocks complete, runnable scripts.
 

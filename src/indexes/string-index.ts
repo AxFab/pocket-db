@@ -1,5 +1,13 @@
-import { evaluateCompiledQuery, type CompiledQuery, type DocumentRecord, type FieldPredicate, type Query } from "../search/index.js";
-import { collectIndexKeys } from "./index-keys.js";
+import {
+  evaluateCompiledQuery,
+  parseFieldPath,
+  type CompiledQuery,
+  type DocumentRecord,
+  type FieldPath,
+  type FieldPredicate,
+  type Query
+} from "../search/index.js";
+import { collectFieldKeys } from "./index-keys.js";
 import { compilePartialFilter } from "./partial-filter.js";
 import type { IndexCandidate, SecondaryIndex, SecondaryIndexDefinition } from "./types.js";
 
@@ -21,6 +29,8 @@ function isString(candidate: unknown): candidate is string {
 export class StringIndex implements SecondaryIndex {
   readonly definition: SecondaryIndexDefinition;
   readonly partialFilter: CompiledQuery | null;
+  /** Segments of a dotted field name (dot notation, ADR 0027). */
+  private readonly path: FieldPath | undefined;
   private readonly values = new Map<string, Map<string, IndexCandidate>>();
   /** Reverse map: the keys each document is currently stored under, used to remove it. */
   private readonly keysById = new Map<string, string[]>();
@@ -30,6 +40,7 @@ export class StringIndex implements SecondaryIndex {
 
     this.definition = { field, type: "string", unique };
     this.partialFilter = filter?.compiled ?? null;
+    this.path = parseFieldPath(field);
 
     if (filter) {
       this.definition.partialFilterExpression = filter.expression;
@@ -41,7 +52,7 @@ export class StringIndex implements SecondaryIndex {
       return [];
     }
 
-    return collectIndexKeys(document[this.definition.field], isString);
+    return collectFieldKeys(document, this.definition.field, this.path, isString);
   }
 
   add(document: DocumentRecord, candidate: IndexCandidate): void {

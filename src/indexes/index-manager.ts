@@ -1,6 +1,13 @@
-import type { CompiledQuery, DocumentRecord, FieldPredicate, Query } from "../search/index.js";
+import {
+  parseFieldPath,
+  resolveFieldValues,
+  type CompiledQuery,
+  type DocumentRecord,
+  type FieldPredicate,
+  type Query
+} from "../search/index.js";
 import { NumberIndex } from "./number-index.js";
-import { isFilterImpliedBy, partialFiltersEqual } from "./partial-filter.js";
+import { isFilterImpliedBy, partialFiltersEqual, usesFieldPath } from "./partial-filter.js";
 import { StringIndex } from "./string-index.js";
 import type {
   CandidateList,
@@ -111,7 +118,7 @@ export class IndexManager {
 
       if (owner !== undefined) {
         throw new Error(
-          `Cannot write document: value ${JSON.stringify(document[index.definition.field])} for unique index ` +
+          `Cannot write document: value ${describeFieldValue(document, index.definition.field)} for unique index ` +
           `"${index.definition.field}" is already used by document "${owner}".`
         );
       }
@@ -151,7 +158,7 @@ export class IndexManager {
 
         if (existingOwner !== undefined) {
           throw new Error(
-            `Cannot write document "${entry.id}": value ${JSON.stringify(entry.document[index.definition.field])} ` +
+            `Cannot write document "${entry.id}": value ${describeFieldValue(entry.document, index.definition.field)} ` +
             `for unique index "${index.definition.field}" is already used by document "${existingOwner}".`
           );
         }
@@ -180,6 +187,20 @@ export class IndexManager {
    */
   findDuplicate(field: string): string[] | undefined {
     return this.indexesByField.get(field)?.findDuplicate();
+  }
+
+  /**
+   * Whether the index on `field` depends on dot notation (ADR 0027), through its
+   * field or its partial filter. Versions up to 0.3.1 took such names literally,
+   * so a file they wrote may break the constraint of a `unique` index.
+   */
+  dependsOnFieldPath(field: string): boolean {
+    const index = this.indexesByField.get(field);
+
+    return (
+      index !== undefined &&
+      (parseFieldPath(field) !== undefined || (index.partialFilter !== null && usesFieldPath(index.partialFilter)))
+    );
   }
 
   /**
@@ -308,6 +329,13 @@ export class IndexManager {
 
     return indexes;
   }
+}
+
+/** Value of `field` for an error message; every value found when a path gives several. */
+function describeFieldValue(document: DocumentRecord, field: string): string {
+  const values = resolveFieldValues(document, field, parseFieldPath(field));
+
+  return JSON.stringify(values.length > 1 ? values : values[0]);
 }
 
 function fieldPredicates(query: CompiledQuery): FieldPredicate[] {

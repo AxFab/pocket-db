@@ -137,11 +137,26 @@ If you run into something that isn't documented and blocks you — open an issue
 
 ## Releasing (maintainers)
 
-1. Update the version in `package.json` and `package-lock.json`, and the `CHANGELOG`. Commit.
-2. Rehearse with `npm run release -- --dry-run`.
-3. Publish with `npm run release`, then tag the commit.
+pocket-db, pocket-shell and pocket-desk share the same major.minor version, and pocket-examples depends on it. `npm run release:all` checks the four repositories together. They must be cloned side by side; the folder names do not matter.
 
-`npm run release` runs lint, tests and a clean build, checks that the packed `dist/` matches the sources, then publishes. Arguments after `--` go to `npm publish` (for example `-- --otp=123456`).
+| Command | Effect |
+|---|---|
+| `npm run release:all` | Checks everything, changes nothing |
+| `npm run release:all -- --publish` | Same checks, then publishes on npm, tags and pushes the tags, after a confirmation |
+| `npm run release:all -- --align` | Gives the companions the major.minor of the published pocket-db. Does not commit |
+
+It checks that each repository is on `develop`, committed and in sync with `origin`; that the versions, dependencies and lockfiles match; that the `CHANGELOG` describes the version; and that `src/` did not change since the benchmark results. Then it runs lint, tests and build in fresh clones.
+
+A new minor version takes two rounds, because the companions can only depend on a version that is already on npm:
+
+1. Set the version of pocket-db (`npm version 0.4.0 --no-git-tag-version`), date the `CHANGELOG`, run `npm run bench`. Commit and push.
+2. `npm run release:all -- --publish`. The companions are tested against this pocket-db before it is published.
+3. `npm run release:all -- --align`, write the `CHANGELOG` of pocket-shell, commit and push the companions.
+4. `npm run release:all -- --publish` again. The tag of pocket-desk starts the build of its installers; publish the draft release on GitHub.
+
+If a release stops halfway, run the command again: it only does the missing steps.
+
+`npm run release` publishes pocket-db alone, and is what `release:all` uses for it. It runs lint, tests and a clean build, checks that the packed `dist/` matches the sources, then publishes. Arguments after `--` go to `npm publish` (for example `-- --otp=123456`).
 
 **A plain `npm publish` fails on purpose** (`"private": true` in `package.json`): npm skips the build hook when `ignore-scripts` is `true`, and would publish whatever is in `dist/`. The published package does not have this flag.
 

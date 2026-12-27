@@ -91,6 +91,8 @@ export interface NorPredicate {
 export interface FieldPredicate {
   type: "field";
   field: string;
+  /** Segments of a dotted `field` (dot notation, ADR 0027); absent for a plain name. */
+  path?: readonly string[];
   operators: FieldOperator[];
 }
 

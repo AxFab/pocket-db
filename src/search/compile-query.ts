@@ -1,3 +1,4 @@
+import { parseFieldPath } from "./field-path.js";
 import type {
   AndPredicate,
   CanonicalTypeName,
@@ -42,32 +43,52 @@ const TYPE_ALIASES = new Map<string, CanonicalTypeName>([
  */
 const ALLOWED_REGEX_FLAGS = new Set(["i", "m", "s", "u"]);
 
-export function compileQuery(query: Query): CompiledQuery {
+export interface CompileQueryOptions {
+  /**
+   * Take an unknown top-level operator (`{ $foo: ... }`) for a field name instead
+   * of throwing, as versions up to 0.3.1 did. Only meant for expressions read
+   * back from a file, which must stay readable.
+   */
+  allowUnknownOperators?: boolean;
+}
+
+/**
+ * Validates a query and turns it into the predicate tree used by the evaluator
+ * and the index planner.
+ *
+ * @throws if an operator is unknown or has an invalid operand.
+ */
+export function compileQuery(query: Query, options: CompileQueryOptions = {}): CompiledQuery {
   const predicates: CompiledQuery[] = [];
 
   for (const [field, condition] of Object.entries(query)) {
     if (field === "$and") {
-      for (const p of compileLogical("and", condition).predicates) {
+      for (const p of compileLogical("and", condition, options).predicates) {
         predicates.push(p);
       }
       continue;
     }
 
     if (field === "$or") {
-      predicates.push(compileLogical("or", condition));
+      predicates.push(compileLogical("or", condition, options));
       continue;
     }
 
     if (field === "$nor") {
-      predicates.push(compileLogical("nor", condition));
+      predicates.push(compileLogical("nor", condition, options));
       continue;
     }
 
-    predicates.push({
-      type: "field",
-      field,
-      operators: compileFieldOperators(condition as FieldQuery)
-    });
+    if (field.startsWith("$") && !options.allowUnknownOperators) {
+      throw new Error(
+        `Unsupported query operator: ${field}.` +
+        (field === "$not" ? " $not applies to a field; at the top level, use $nor: [query]." : "")
+      );
+    }
+
+    const path = parseFieldPath(field);
+    const operators = compileFieldOperators(condition as FieldQuery);
+    predicates.push(path === undefined ? { type: "field", field, operators } : { type: "field", field, path, operators });
   }
 
   return { type: "and", predicates };
@@ -79,7 +100,8 @@ export function compileQuery(query: Query): CompiledQuery {
 
 function compileLogical(
   type: "and" | "or" | "nor",
-  condition: unknown
+  condition: unknown,
+  options: CompileQueryOptions
 ): AndPredicate | OrPredicate | NorPredicate {
   if (!Array.isArray(condition)) {
     throw new Error(`$${type} must be an array of queries.`);
@@ -87,7 +109,7 @@ function compileLogical(
 
   return {
     type,
-    predicates: condition.map((entry) => compileQuery(entry as Query))
+    predicates: condition.map((entry) => compileQuery(entry as Query, options))
   };
 }
 

@@ -97,7 +97,7 @@ element (see [Multikey Indexes](#multikey-indexes)). `NaN`, `Infinity`,
 | `$in` | Union of map lookups for all listed finite number values |
 | `$gt` | Filters `sortedValues` for values strictly greater than the bound |
 | `$lt` | Filters `sortedValues` for values strictly less than the bound |
-| Combined `$gt`+`$lt` | Single filter pass over `sortedValues` with both bounds |
+| Combined `$gt`+`$lt` | Single filter pass over `sortedValues` with both bounds, plus the documents with several keys that satisfy each operator with a different one |
 | `$exists`, other | Returns `null` (no index used) |
 
 Range queries use `sortedValues` to identify the matching value buckets, then
@@ -137,6 +137,19 @@ This only works because queries on array fields have MongoDB-style semantics
 whether or not an index exists — `$eq`, `$in` and the range operators match when
 any element matches — see [query.md](query.md#array-fields). Indexes still only
 *narrow*: every candidate is re-checked against the full query.
+
+### Indexes on nested fields
+
+`createIndex("address.city", …)` indexes a nested field, with the same [dot
+notation](query.md#nested-fields-dot-notation) as queries. A path into an array of
+objects is multikey: `createIndex("items.price", { type: "number" })` holds one key
+per distinct price of the document. The index answers a query on exactly the same
+name; it does not answer a query on the parent (`{ address: { … } }`).
+
+Up to 0.3.1 such a name was taken literally and the index held nothing. Existing
+indexes fill up on the next open. If one of them is `unique` and the file already
+holds duplicates, `open()` succeeds and logs a warning; new writes are checked. See
+[ADR 0027](adr/0027-dot-notation.md).
 
 ## Partial Indexes
 

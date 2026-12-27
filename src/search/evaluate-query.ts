@@ -1,4 +1,5 @@
 import { compileQuery } from "./compile-query.js";
+import { resolveFieldValues } from "./field-path.js";
 import type { CanonicalTypeName, CompiledQuery, DocumentRecord, DocumentValue, FieldOperator, Query, QueryValue } from "./types.js";
 
 export function matchesQuery(query: Query, document: DocumentRecord): boolean {
@@ -19,6 +20,11 @@ export function evaluateCompiledQuery(query: CompiledQuery, document: DocumentRe
       return query.predicates.every((p) => !evaluateCompiledQuery(p, document));
 
     case "field": {
+      if (query.path !== undefined) {
+        const values = resolveFieldValues(document, query.field, query.path);
+        return query.operators.every((op) => evaluatePathOperator(op, values));
+      }
+
       const hasField = Object.hasOwn(document, query.field);
       const value = document[query.field];
       return query.operators.every((op) => evaluateQueryOperator(op, value, hasField));
@@ -73,6 +79,36 @@ function evaluateQueryOperator(operator: FieldOperator, value: QueryValue, hasFi
 
     default:
       return evaluateFieldOperator(operator, value, hasField);
+  }
+}
+
+/**
+ * Evaluates one operator against the values found by a dotted path (ADR 0027).
+ *
+ * An array of objects on the path gives several values. An operator then matches
+ * when one of them matches, and `$ne`, `$nin` and `$not` are the exact negations:
+ * the same rules as {@link evaluateQueryOperator} for the elements of an array.
+ */
+function evaluatePathOperator(operator: FieldOperator, values: QueryValue[]): boolean {
+  if (values.length <= 1) {
+    return evaluateQueryOperator(operator, values[0], values.length === 1);
+  }
+
+  switch (operator.type) {
+    case "not":
+      return !operator.operators.every((op) => evaluatePathOperator(op, values));
+
+    case "ne":
+      return !evaluatePathOperator({ type: "eq", value: operator.value }, values);
+
+    case "nin":
+      return !evaluatePathOperator({ type: "in", values: operator.values }, values);
+
+    case "exists":
+      return operator.value;
+
+    default:
+      return values.some((value) => evaluateQueryOperator(operator, value, true));
   }
 }
 

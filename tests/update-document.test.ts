@@ -151,21 +151,6 @@ describe("document update evaluation", () => {
     }
   });
 
-  it("does not create a literal key for a dotted path", () => {
-    const document = { stats: { views: 1 } };
-
-    for (const operator of ["$inc", "$mul", "$min", "$max", "$push", "$addToSet"]) {
-      assert.throws(
-        () => updateDocument(document, { [operator]: { "stats.views": 1 } } as never),
-        /dot notation is not supported/,
-        operator
-      );
-    }
-
-    // A key that really contains a dot is still updated.
-    assert.deepEqual(updateDocument({ "a.b": 1 }, { $inc: { "a.b": 1 } }), { "a.b": 2 });
-  });
-
   // ── $mul ──────────────────────────────────────────────────────────────
 
   it("multiplies an existing number field with $mul", () => {

@@ -38,6 +38,7 @@
     "lint:fix": "eslint . --fix",
     "check:dist": "node --import tsx scripts/check-dist.ts",
     "release": "node --import tsx scripts/release.ts",
+    "release:all": "node --import tsx scripts/release-all.ts",
     "prepack": "npm run lint && npm run test && npm run build"
   },
   "workspaces": [

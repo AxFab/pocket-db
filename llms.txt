@@ -104,7 +104,7 @@ Decision Records) — see the docs list below.
   document identifiers.
 - [Indexes](docs/indexes.md): primary index, StringIndex, NumberIndex, multikey
   (array) indexing, partial indexes, unique constraints, query planner.
-- [Query & update model](docs/query.md): every query and update operator,
+- [Query & update model](docs/query.md): every query and update operator, dot notation,
   cursor/sort/skip/limit semantics.
 - [Hot-document cache](docs/cache.md): LRU cache internals and benchmarks.
 - [Compaction](docs/compact.md): reclaiming dead space from updates/deletes.

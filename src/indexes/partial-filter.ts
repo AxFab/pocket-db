@@ -50,7 +50,15 @@ export function compilePartialFilter(expression: unknown): PartialFilter {
 
   const normalised = JSON.parse(JSON.stringify(expression)) as Query;
 
-  return { expression: normalised, compiled: compileQuery(normalised) };
+  // An expression can come from a file written before unknown top-level operators
+  // were refused: it must not prevent the file from opening. New expressions are
+  // checked by `Collection.createIndex()`.
+  return { expression: normalised, compiled: compileQuery(normalised, { allowUnknownOperators: true }) };
+}
+
+/** Whether a compiled query reads at least one field through dot notation (ADR 0027). */
+export function usesFieldPath(query: CompiledQuery): boolean {
+  return query.type === "field" ? query.path !== undefined : query.predicates.some((predicate) => usesFieldPath(predicate));
 }
 
 function assertJsonSerializable(value: unknown, path: string): void {

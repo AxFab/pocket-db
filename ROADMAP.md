@@ -63,6 +63,12 @@ benchmarks against SQLite, LokiJS, lowdb and a JSON file.
   definition.
 - Continuous integration on GitHub Actions (Node 18 to 26, Linux and Windows).
 
+### Unreleased — dot notation
+
+- Dot notation in queries, updates, `sort()`, `distinct()` and indexes
+  ([ADR 0027](docs/adr/0027-dot-notation.md)).
+- `$inc`, `$mul`, `$min`, `$max`, `$push` and `$addToSet` create a missing field.
+
 ## Next (V2) — performance and robustness
 
 Roughly in priority order.

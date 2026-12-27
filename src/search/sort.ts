@@ -1,7 +1,11 @@
+import { parseFieldPath, resolveSortValue, type FieldPath } from "./field-path.js";
+
 export type SortDirection = 1 | -1;
 
 export interface SortField {
   field: string;
+  /** Segments of a dotted `field` (dot notation, ADR 0027); absent for a plain name. */
+  path?: FieldPath;
   direction: SortDirection;
 }
 
@@ -42,7 +46,8 @@ export function parseSortSpec(spec: Record<string, SortDirection>): SortField[] 
       );
     }
 
-    return { field, direction };
+    const path = parseFieldPath(field);
+    return path === undefined ? { field, direction } : { field, path, direction };
   });
 }
 
@@ -58,8 +63,10 @@ export function compareDocuments(
   b: Record<string, unknown>,
   fields: SortField[]
 ): number {
-  for (const { field, direction } of fields) {
-    const cmp = compareValues(a[field], b[field]);
+  for (const { field, path, direction } of fields) {
+    const cmp = path === undefined
+      ? compareValues(a[field], b[field])
+      : compareValues(resolveSortValue(a, field, path), resolveSortValue(b, field, path));
 
     if (cmp !== 0) {
       return cmp * direction;

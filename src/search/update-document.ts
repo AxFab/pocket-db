@@ -1,5 +1,6 @@
 import { compileFieldOperators, isOperatorObject } from "./compile-query.js";
 import { evaluateFieldOperator, valuesEqual } from "./evaluate-query.js";
+import { readField, removeField, writeField } from "./field-path.js";
 import type { CurrentDateSpec, DocumentRecord, DocumentValue, PullCondition, UpdateExpression } from "./types.js";
 
 const SUPPORTED_UPDATE_OPERATORS = new Set([
@@ -9,6 +10,13 @@ const SUPPORTED_UPDATE_OPERATORS = new Set([
   "$push", "$addToSet", "$pop", "$pull", "$pullAll"
 ]);
 
+/**
+ * Applies an update expression to a copy of `document`; the original, nested
+ * objects included, is never modified. Operators are applied in the order of the
+ * expression. Field names may use dot notation (see `field-path.ts`).
+ *
+ * @throws if an operator is unknown, or cannot be applied to the field.
+ */
 export function updateDocument(document: DocumentRecord, update: UpdateExpression): DocumentRecord {
   assertSupportedUpdate(update);
 
@@ -41,13 +49,13 @@ export function updateDocument(document: DocumentRecord, update: UpdateExpressio
 
 function applySet(document: DocumentRecord, values: Record<string, DocumentValue>): void {
   for (const [field, value] of Object.entries(values)) {
-    document[field] = value;
+    writeField(document, field, value, "$set");
   }
 }
 
 function applyUnset(document: DocumentRecord, values: Record<string, unknown>): void {
   for (const field of Object.keys(values)) {
-    delete document[field];
+    removeField(document, field, "$unset");
   }
 }
 
@@ -57,7 +65,7 @@ function applyMin(document: DocumentRecord, values: Record<string, number>): voi
     const current = getNumberIfPresent(document, field, "$min");
 
     if (current === undefined || value < current) {
-      document[field] = value;
+      writeField(document, field, value, "$min");
     }
   }
 }
@@ -68,7 +76,7 @@ function applyMax(document: DocumentRecord, values: Record<string, number>): voi
     const current = getNumberIfPresent(document, field, "$max");
 
     if (current === undefined || value > current) {
-      document[field] = value;
+      writeField(document, field, value, "$max");
     }
   }
 }
@@ -77,7 +85,7 @@ function applyInc(document: DocumentRecord, values: Record<string, number>): voi
   for (const [field, value] of Object.entries(values)) {
     assertNumberUpdateValue("$inc", field, value);
     const current = getNumberIfPresent(document, field, "$inc");
-    document[field] = current === undefined ? value : current + value;
+    writeField(document, field, current === undefined ? value : current + value, "$inc");
   }
 }
 
@@ -86,7 +94,7 @@ function applyMul(document: DocumentRecord, values: Record<string, number>): voi
   for (const [field, value] of Object.entries(values)) {
     assertNumberUpdateValue("$mul", field, value);
     const current = getNumberIfPresent(document, field, "$mul");
-    document[field] = current === undefined ? 0 : current * value;
+    writeField(document, field, current === undefined ? 0 : current * value, "$mul");
   }
 }
 
@@ -104,12 +112,18 @@ function applyRename(document: DocumentRecord, values: Record<string, string>): 
       throw new Error(`Cannot apply $rename to "${field}": source and target names must differ.`);
     }
 
-    if (!Object.hasOwn(document, field)) {
+    if (newName.startsWith(`${field}.`) || field.startsWith(`${newName}.`)) {
+      throw new Error(`Cannot apply $rename to "${field}": "${newName}" is on the same path.`);
+    }
+
+    const value = readField(document, field, "$rename");
+
+    if (value === undefined) {
       continue;
     }
 
-    document[newName] = document[field];
-    delete document[field];
+    removeField(document, field, "$rename");
+    writeField(document, newName, value, "$rename");
   }
 }
 
@@ -122,18 +136,18 @@ function applyCurrentDate(document: DocumentRecord, values: Record<string, Curre
 
   for (const [field, spec] of Object.entries(values)) {
     if (spec === true) {
-      document[field] = now.toISOString();
+      writeField(document, field, now.toISOString(), "$currentDate");
       continue;
     }
 
     if (spec !== null && typeof spec === "object" && !Array.isArray(spec)) {
       if (spec.$type === "date") {
-        document[field] = now.toISOString();
+        writeField(document, field, now.toISOString(), "$currentDate");
         continue;
       }
 
       if (spec.$type === "timestamp") {
-        document[field] = now.getTime();
+        writeField(document, field, now.getTime(), "$currentDate");
         continue;
       }
     }
@@ -146,7 +160,7 @@ function applyCurrentDate(document: DocumentRecord, values: Record<string, Curre
 function applyPush(document: DocumentRecord, values: Record<string, DocumentValue>): void {
   for (const [field, value] of Object.entries(values)) {
     const current = getArrayIfPresent(document, field, "$push") ?? [];
-    document[field] = [...current, value];
+    writeField(document, field, [...current, value], "$push");
   }
 }
 
@@ -159,7 +173,7 @@ function applyAddToSet(document: DocumentRecord, values: Record<string, Document
     const current = getArrayIfPresent(document, field, "$addToSet") ?? [];
 
     if (!current.some((element) => valuesEqual(element, value))) {
-      document[field] = [...current, value];
+      writeField(document, field, [...current, value], "$addToSet");
     }
   }
 }
@@ -177,7 +191,7 @@ function applyPop(document: DocumentRecord, values: Record<string, 1 | -1>): voi
       continue;
     }
 
-    document[field] = direction === 1 ? current.slice(0, -1) : current.slice(1);
+    writeField(document, field, direction === 1 ? current.slice(0, -1) : current.slice(1), "$pop");
   }
 }
 
@@ -192,13 +206,14 @@ function applyPull(document: DocumentRecord, values: Record<string, PullConditio
 
     if (isOperatorObject(condition)) {
       const operators = compileFieldOperators(condition);
-      document[field] = current.filter(
+      const kept = current.filter(
         (element) => !operators.every((operator) => evaluateFieldOperator(operator, element, true))
       );
+      writeField(document, field, kept, "$pull");
       continue;
     }
 
-    document[field] = current.filter((element) => !valuesEqual(element, condition));
+    writeField(document, field, current.filter((element) => !valuesEqual(element, condition)), "$pull");
   }
 }
 
@@ -210,58 +225,45 @@ function applyPullAll(document: DocumentRecord, values: Record<string, DocumentV
     }
 
     const current = getExistingArray(document, field, "$pullAll");
-    document[field] = current.filter(
+    const kept = current.filter(
       (element) => !candidates.some((candidate) => valuesEqual(element, candidate))
     );
+    writeField(document, field, kept, "$pullAll");
   }
 }
 
 /**
- * Whether an update operator has to create `field` (MongoDB semantics).
- *
- * `null` is a value, not a missing field: the callers reject it like any other
- * value of the wrong type. A missing dotted name is refused, because
- * pocket-db has no dot notation: creating a literal `"a.b"` key next to `a`
- * would silently store the value in the wrong place.
+ * Returns the array stored in `field`, or `undefined` when the field is missing.
+ * `null` is a value, not a missing field: it is refused like any other type.
  */
-function isMissingField(document: DocumentRecord, field: string, operator: string): boolean {
-  if (Object.hasOwn(document, field) && document[field] !== undefined) {
-    return false;
-  }
-
-  if (field.includes(".")) {
-    throw new Error(
-      `Cannot apply ${operator} to "${field}": the field does not exist, and dot notation is not supported in updates.`
-    );
-  }
-
-  return true;
-}
-
-/** Returns the array stored in `field`, or `undefined` when the field is missing. */
 function getArrayIfPresent(document: DocumentRecord, field: string, operator: string): DocumentValue[] | undefined {
-  return isMissingField(document, field, operator) ? undefined : getExistingArray(document, field, operator);
-}
+  const current = readField(document, field, operator);
 
-function getExistingArray(document: DocumentRecord, field: string, operator: string): DocumentValue[] {
-  const current = document[field];
-
-  if (!Array.isArray(current)) {
+  if (current !== undefined && !Array.isArray(current)) {
     throw new Error(`Cannot apply ${operator} to "${field}": expected an existing array field.`);
   }
 
   return current;
 }
 
-/** Returns the number stored in `field`, or `undefined` when the field is missing. */
-function getNumberIfPresent(document: DocumentRecord, field: string, operator: string): number | undefined {
-  if (isMissingField(document, field, operator)) {
-    return undefined;
+function getExistingArray(document: DocumentRecord, field: string, operator: string): DocumentValue[] {
+  const current = getArrayIfPresent(document, field, operator);
+
+  if (current === undefined) {
+    throw new Error(`Cannot apply ${operator} to "${field}": expected an existing array field.`);
   }
 
-  const current = document[field];
+  return current;
+}
 
-  if (typeof current !== "number") {
+/**
+ * Returns the number stored in `field`, or `undefined` when the field is missing.
+ * `null` is a value, not a missing field: it is refused like any other type.
+ */
+function getNumberIfPresent(document: DocumentRecord, field: string, operator: string): number | undefined {
+  const current = readField(document, field, operator);
+
+  if (current !== undefined && typeof current !== "number") {
     throw new Error(`Cannot apply ${operator} to "${field}": expected an existing number field.`);
   }
 

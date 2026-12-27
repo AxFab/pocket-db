@@ -1,5 +1,14 @@
-import { evaluateCompiledQuery, type CompiledQuery, type DocumentRecord, type FieldPredicate, type Query } from "../search/index.js";
-import { collectIndexKeys } from "./index-keys.js";
+import {
+  evaluateCompiledQuery,
+  evaluateFieldOperator,
+  parseFieldPath,
+  type CompiledQuery,
+  type DocumentRecord,
+  type FieldPath,
+  type FieldPredicate,
+  type Query
+} from "../search/index.js";
+import { collectFieldKeys } from "./index-keys.js";
 import { compilePartialFilter } from "./partial-filter.js";
 import type { IndexCandidate, SecondaryIndex, SecondaryIndexDefinition } from "./types.js";
 
@@ -21,9 +30,13 @@ function isFiniteNumber(candidate: unknown): candidate is number {
 export class NumberIndex implements SecondaryIndex {
   readonly definition: SecondaryIndexDefinition;
   readonly partialFilter: CompiledQuery | null;
+  /** Segments of a dotted field name (dot notation, ADR 0027). */
+  private readonly path: FieldPath | undefined;
   private readonly values = new Map<number, Map<string, IndexCandidate>>();
   /** Reverse map: the keys each document is currently stored under, used to remove it. */
   private readonly keysById = new Map<string, number[]>();
+  /** Documents stored under several keys; see {@link addMultikeyMatches}. */
+  private readonly multikeyIds = new Set<string>();
   private sortedValues: number[] = [];
 
   constructor(field: string, unique = false, partialFilterExpression?: Query) {
@@ -31,6 +44,7 @@ export class NumberIndex implements SecondaryIndex {
 
     this.definition = { field, type: "number", unique };
     this.partialFilter = filter?.compiled ?? null;
+    this.path = parseFieldPath(field);
 
     if (filter) {
       this.definition.partialFilterExpression = filter.expression;
@@ -42,7 +56,7 @@ export class NumberIndex implements SecondaryIndex {
       return [];
     }
 
-    return collectIndexKeys(document[this.definition.field], isFiniteNumber);
+    return collectFieldKeys(document, this.definition.field, this.path, isFiniteNumber);
   }
 
   add(document: DocumentRecord, candidate: IndexCandidate): void {
@@ -65,6 +79,10 @@ export class NumberIndex implements SecondaryIndex {
     }
 
     this.keysById.set(candidate.id, keys);
+
+    if (keys.length > 1) {
+      this.multikeyIds.add(candidate.id);
+    }
   }
 
   remove(id: string): void {
@@ -85,6 +103,7 @@ export class NumberIndex implements SecondaryIndex {
     }
 
     this.keysById.delete(id);
+    this.multikeyIds.delete(id);
   }
 
   update(document: DocumentRecord, candidate: IndexCandidate): void {
@@ -95,6 +114,7 @@ export class NumberIndex implements SecondaryIndex {
   clearContents(): void {
     this.values.clear();
     this.keysById.clear();
+    this.multikeyIds.clear();
     this.sortedValues = [];
   }
 
@@ -140,7 +160,37 @@ export class NumberIndex implements SecondaryIndex {
       }
     }
 
+    if (predicate.operators.length > 1) {
+      this.addMultikeyMatches(predicate, candidates);
+    }
+
     return Array.from(candidates.values());
+  }
+
+  /**
+   * Adds the documents with several keys that satisfy each operator of the
+   * predicate with a different key.
+   *
+   * The query evaluates every operator on its own, so `{ $gt: 4, $lt: 6 }` matches
+   * `[3, 8]` although no element is between the two bounds. Looking for one key
+   * that satisfies all operators, as the range scan does, is only complete for
+   * documents with a single key.
+   */
+  private addMultikeyMatches(predicate: FieldPredicate, candidates: Map<string, IndexCandidate>): void {
+    for (const id of this.multikeyIds) {
+      if (candidates.has(id)) {
+        continue;
+      }
+
+      const keys = this.keysById.get(id)!;
+      const matches = predicate.operators.every((operator) =>
+        keys.some((key) => evaluateFieldOperator(operator, key, true))
+      );
+
+      if (matches) {
+        candidates.set(id, this.values.get(keys[0])!.get(id)!);
+      }
+    }
   }
 
   private valuesInRange(range: NumberRange): number[] {

@@ -11,22 +11,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See [ROADMAP.md](ROADMAP.md) for planned features.
 
+### Added
+
+- **Dot notation**, in queries, updates, `sort()`, `distinct()`, `createIndex()` and
+  partial filters: `find({ "address.city": "Paris" })`,
+  `updateOne(id, { $set: { "address.city": "Lyon" } })`. A path also reads an array by
+  position (`"items.0.price"`) or searches its objects (`"items.price"`). Updates create
+  the missing parent objects. The rules are in [docs/query.md](docs/query.md#nested-fields-dot-notation),
+  the design in [ADR 0027](docs/adr/0027-dot-notation.md). No change to the file format.
+
 ### Changed
 
+- **A dotted name is now a path.** It used to be the name of a top-level key. A document
+  that already has a key literally named `"a.b"` keeps using it, for reads and updates.
+  Otherwise `$set: { "a.b": 1 }` writes `{ a: { b: 1 } }`: check your code if it reads
+  `document["a.b"]`.
+- **An existing index on a dotted name fills up on the next open.** If it is `unique` and
+  the file already holds duplicates, the database opens with a warning that gives the ids.
+- **An unknown operator at the top level of a query throws.** `{ $not: … }` or a misspelled
+  `$orr` was taken for a field name and matched nothing. A field whose name starts with `$`
+  can no longer be queried at the top level.
 - **`$inc`, `$mul`, `$min`, `$max`, `$push` and `$addToSet` create a missing field**, as
   MongoDB does (`$mul` creates it with `0`). They used to throw, and one document without
   the field was enough to reject a whole `updateMany()`. If your code relied on that error
   to detect a missing field, test the field with `$exists` instead. A `null` field and a
-  value of another type still throw, and so does a missing dotted name such as `"a.b"`,
-  because dot notation is not supported.
+  value of another type still throw.
 
 ### Fixed
 
+- **A number index no longer hides results on array fields.** With an index,
+  `{ scores: { $gt: 4, $lt: 6 } }` missed `[3, 8]`, which matches without one (3 is below 6
+  and 8 is above 4). Affected: conditions with several operators on an array, since 0.2.0.
 - **The "Quick start" example of the README runs.** It used `$inc` on a missing field and
   stopped with an error. A test now runs the README examples.
-- The NeDB migration guide said that dot notation works and that operators carry over
-  unchanged. It now lists the real differences: no dot notation, top-level `$not`,
-  `$ne` / `$nin` and `$regex` on arrays, object equality.
+- The NeDB migration guide said that operators carry over unchanged. It now lists the real
+  differences: top-level `$not`, `$ne` / `$nin` and `$regex` on arrays, object equality.
 
 ## [0.3.1] — 2026-12-26
 
