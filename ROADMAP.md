@@ -110,6 +110,13 @@ Roughly in priority order.
     by another live process. Recording the process start time (or boot id) in
     the lock would tell the two apart. *Source: genealogy bug report (Nov 2026), §3;
     [ADR 0010](docs/adr/0010-single-process-file-lock.md).*
+13. **Error codes.** Errors thrown by pocket-db only have a message. A caller that
+    must react to one of them (ask for a key, report a lock) has to match its text,
+    which breaks as soon as the message is reworded: pocket-desk and pocket-shell do
+    this today for encrypted files. Add a stable, documented `code` property, as
+    Node.js errors have, starting with `open()`: key required, wrong key, raw key or
+    passphrase expected, key given for a plain file, file locked.
+    *Source: encrypted file support in pocket-desk and pocket-shell (Dec 2026).*
 
 ## Proposed ADRs (not implemented)
 

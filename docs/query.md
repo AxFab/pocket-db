@@ -368,6 +368,15 @@ that would exceed the limit rather than reading the whole collection first.
 Updates are expressed as an object whose keys are operator names. Unsupported
 operators throw immediately.
 
+`$inc`, `$mul`, `$min`, `$max`, `$push` and `$addToSet` create the field when it
+is missing, as in MongoDB. They throw when the field holds a value of another
+type, `null` included.
+
+Field names are top-level: dot notation is not supported. `$set` with
+`"address.city"` writes a field with that literal name, and the operators above
+refuse to create one. To update a nested value, set the whole object:
+`$set: { address: { ...user.address, city: "Paris" } }`.
+
 ### `$set`
 
 Sets the listed fields to the given values. Adds the field if it does not
@@ -388,8 +397,8 @@ collection.updateOne(id, { $unset: { tempFlag: 1 } })
 
 ### `$inc`
 
-Increments a numeric field by the given amount. Throws if the field does not
-exist or is not a number.
+Increments a numeric field by the given amount. A missing field is created with
+that amount.
 
 ```ts
 collection.updateOne(id, { $inc: { counter: 1, score: -5 } })
@@ -398,7 +407,7 @@ collection.updateOne(id, { $inc: { counter: 1, score: -5 } })
 ### `$min`
 
 Sets the field to the given value only if the given value is less than the
-current value. Throws if the field does not exist or is not a number.
+current value. A missing field is created with the given value.
 
 ```ts
 collection.updateOne(id, { $min: { temperature: -10 } })
@@ -407,7 +416,7 @@ collection.updateOne(id, { $min: { temperature: -10 } })
 ### `$max`
 
 Sets the field to the given value only if the given value is greater than the
-current value. Throws if the field does not exist or is not a number.
+current value. A missing field is created with the given value.
 
 ```ts
 collection.updateOne(id, { $max: { highScore: 9000 } })
@@ -415,8 +424,8 @@ collection.updateOne(id, { $max: { highScore: 9000 } })
 
 ### `$mul`
 
-Multiplies a numeric field by the given factor. Throws if the field does not
-exist or is not a number.
+Multiplies a numeric field by the given factor. A missing field is created with
+the value `0`.
 
 ```ts
 collection.updateOne(id, { $mul: { price: 1.2 } })
@@ -454,8 +463,8 @@ All fields in one `$currentDate` expression share the same clock reading.
 
 ### `$push`
 
-Appends a value to an existing array field. Throws if the field does not exist
-or is not an array.
+Appends a value to an array field. A missing field is created as an array
+holding that value.
 
 ```ts
 collection.updateOne(id, { $push: { tags: "typescript" } })
@@ -463,8 +472,8 @@ collection.updateOne(id, { $push: { tags: "typescript" } })
 
 ### `$addToSet`
 
-Appends a value to an existing array field only if no deep-equal element is
-already present. Throws if the field does not exist or is not an array.
+Appends a value to an array field only if no deep-equal element is already
+present. A missing field is created as an array holding that value.
 
 ```ts
 collection.updateOne(id, { $addToSet: { tags: "typescript" } })

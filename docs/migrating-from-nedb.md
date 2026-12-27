@@ -44,10 +44,27 @@ a call returns once its record is appended to the file.
 Query operators (`$lt`, `$lte`, `$gt`, `$gte`, `$in`, `$nin`, `$ne`,
 `$exists`, `$regex`, `$not`, `$and`, `$or`) and the common update operators
 (`$set`, `$unset`, `$inc`, `$push`, `$addToSet`, `$pop`, `$pull`, `$min`,
-`$max`) carry over unchanged. Dot notation works for nested fields in both.
+`$max`) keep their names and, apart from the differences below, their meaning.
+As in NeDB, `$inc`, `$min`, `$max`, `$push` and `$addToSet` create a missing
+field.
 
 ## Differences to watch for
 
+- **No dot notation.** pocket-db reads `"address.city"` as the name of a
+  top-level field. As a query, it does not find `{ address: { city: "Paris" } }`;
+  in `$set`, it adds a separate `"address.city"` key. Neither one throws, so
+  search your code for dotted names before you migrate. Copy the nested fields
+  you query on to the top level (`addressCity`), and update a nested value by
+  setting the whole object:
+  `$set: { address: { ...user.address, city: "Paris" } }`.
+- **`$not` applies to one field.** Replace NeDB's `{ $not: { role: "admin" } }`
+  with `{ $nor: [{ role: "admin" }] }`. A top-level `$not` matches nothing.
+- **Arrays.** `{ tags: { $ne: "red" } }` and `{ tags: { $nin: ["red"] } }`
+  exclude every document whose array contains `"red"`, as in MongoDB; NeDB keeps
+  it if another element differs. `$regex` tests string fields, not the elements
+  of an array. `{ tags: { $exists: true } }` matches an empty array.
+- **Object equality.** `{ size: { w: 1, h: 2 } }` only matches an object whose
+  keys are in the same order.
 - **`_id` format.** pocket-db accepts a custom `_id` only in its 24-hex
   ObjectId format. NeDB ids must be dropped (a new id is generated) or kept in
   another field, as the migration script below does.
@@ -55,10 +72,10 @@ Query operators (`$lt`, `$lte`, `$gt`, `$gte`, `$in`, `$nin`, `$ne`,
   `"number"`. Values of another type are simply not indexed (queries still
   return them, through a scan). Pick the type your field actually holds.
 - **Not supported yet:** `upsert`, `returnUpdatedDocs`, projections,
-  `$size`, `$elemMatch`, `$where`, `$push` with `$each` / `$slice`, TTL
-  indexes (`expireAfterSeconds`) and `timestampData`. Write the equivalent in
-  application code (for an upsert: `findOne`, then `updateOne` or
-  `insertOne`).
+  `$size`, `$elemMatch`, `$where`, `$push` with `$each` / `$slice` (the object
+  is appended as a plain value), TTL indexes (`expireAfterSeconds`) and
+  `timestampData`. Write the equivalent in application code (for an upsert:
+  `findOne`, then `updateOne` or `insertOne`).
 - **Single process.** Like NeDB, a database file belongs to one process at a
   time; pocket-db enforces it with a lock file (see
   [File locking](../README.md#file-locking)).

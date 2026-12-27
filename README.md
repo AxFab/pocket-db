@@ -75,6 +75,8 @@ No native binaries. No optional dependencies. Pure TypeScript compiled to ESM. N
 
 ## Quick start
 
+Save this as `app.mjs` and run `node app.mjs`:
+
 ```ts
 import { pocketDb } from "@axfab/pocket-db";
 
@@ -99,6 +101,9 @@ users.deleteOne(insertedId);
 
 db.close();
 ```
+
+The `.mjs` extension lets Node.js accept `import` whatever your `package.json`
+says. From CommonJS, use `const { pocketDb } = require("@axfab/pocket-db")`.
 
 ---
 
@@ -155,8 +160,8 @@ const admins = db.collection("users").find({ role: "admin" }).toArray();
 ```
 
 See the **[NeDB migration guide](docs/migrating-from-nedb.md)** for the full API
-mapping, the differences to watch for (`_id` format, upserts, index types) and a
-one-shot migration script.
+mapping, the differences to watch for (no dot notation, `_id` format, upserts,
+index types) and a one-shot migration script.
 
 ---
 
@@ -345,6 +350,10 @@ users.updateOne(id, {
   $pull: { scores: { $lt: 10 } }
 });
 ```
+
+As in MongoDB, `$inc`, `$mul`, `$min`, `$max`, `$push` and `$addToSet` create the
+field when it is missing. Field names are top-level: dot notation
+(`"address.city"`) is not supported. See [docs/query.md](docs/query.md#update-operators).
 
 `_id` is immutable and cannot be modified by any update operator.
 

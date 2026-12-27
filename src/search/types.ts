@@ -125,17 +125,21 @@ export type PullCondition = DocumentValue | FieldOperatorMap;
 export type UpdateExpression = {
   $set?: Record<string, DocumentValue>;
   $unset?: Record<string, unknown>;
+  /** Sets a field to the given number if it is lower than the current one. Creates a missing field. */
   $min?: Record<string, number>;
+  /** Sets a field to the given number if it is greater than the current one. Creates a missing field. */
   $max?: Record<string, number>;
+  /** Adds the given amount to a number field. Creates a missing field with that amount. */
   $inc?: Record<string, number>;
-  /** Multiplies an existing number field by the given factor. */
+  /** Multiplies a number field by the given factor. Creates a missing field with the value 0. */
   $mul?: Record<string, number>;
   /** Renames a field. Maps current field name → new field name. */
   $rename?: Record<string, string>;
   /** Sets a field to the current date. See {@link CurrentDateSpec} for formats. */
   $currentDate?: Record<string, CurrentDateSpec>;
+  /** Appends a value to an array. Creates a missing field. */
   $push?: Record<string, DocumentValue>;
-  /** Appends a value to an existing array only if no equal element is present. */
+  /** Appends a value to an array only if no equal element is present. Creates a missing field. */
   $addToSet?: Record<string, DocumentValue>;
   /** Removes the first (`-1`) or last (`1`) element of an existing array. */
   $pop?: Record<string, 1 | -1>;

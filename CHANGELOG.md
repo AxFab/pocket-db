@@ -11,6 +11,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See [ROADMAP.md](ROADMAP.md) for planned features.
 
+### Changed
+
+- **`$inc`, `$mul`, `$min`, `$max`, `$push` and `$addToSet` create a missing field**, as
+  MongoDB does (`$mul` creates it with `0`). They used to throw, and one document without
+  the field was enough to reject a whole `updateMany()`. If your code relied on that error
+  to detect a missing field, test the field with `$exists` instead. A `null` field and a
+  value of another type still throw, and so does a missing dotted name such as `"a.b"`,
+  because dot notation is not supported.
+
+### Fixed
+
+- **The "Quick start" example of the README runs.** It used `$inc` on a missing field and
+  stopped with an error. A test now runs the README examples.
+- The NeDB migration guide said that dot notation works and that operators carry over
+  unchanged. It now lists the real differences: no dot notation, top-level `$not`,
+  `$ne` / `$nin` and `$regex` on arrays, object equality.
+
 ## [0.3.1] — 2026-12-26
 
 **Do not use 0.3.0 from npm: it contains the compiled code of 0.2.1.** 0.3.1 is the

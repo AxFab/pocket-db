@@ -54,9 +54,9 @@ function applyUnset(document: DocumentRecord, values: Record<string, unknown>): 
 function applyMin(document: DocumentRecord, values: Record<string, number>): void {
   for (const [field, value] of Object.entries(values)) {
     assertNumberUpdateValue("$min", field, value);
-    const current = getExistingNumber(document, field, "$min");
+    const current = getNumberIfPresent(document, field, "$min");
 
-    if (value < current) {
+    if (current === undefined || value < current) {
       document[field] = value;
     }
   }
@@ -65,9 +65,9 @@ function applyMin(document: DocumentRecord, values: Record<string, number>): voi
 function applyMax(document: DocumentRecord, values: Record<string, number>): void {
   for (const [field, value] of Object.entries(values)) {
     assertNumberUpdateValue("$max", field, value);
-    const current = getExistingNumber(document, field, "$max");
+    const current = getNumberIfPresent(document, field, "$max");
 
-    if (value > current) {
+    if (current === undefined || value > current) {
       document[field] = value;
     }
   }
@@ -76,17 +76,17 @@ function applyMax(document: DocumentRecord, values: Record<string, number>): voi
 function applyInc(document: DocumentRecord, values: Record<string, number>): void {
   for (const [field, value] of Object.entries(values)) {
     assertNumberUpdateValue("$inc", field, value);
-    const current = getExistingNumber(document, field, "$inc");
-    document[field] = current + value;
+    const current = getNumberIfPresent(document, field, "$inc");
+    document[field] = current === undefined ? value : current + value;
   }
 }
 
-/** Multiplies existing number fields by the given factors. */
+/** Multiplies number fields by the given factors. A missing field becomes 0. */
 function applyMul(document: DocumentRecord, values: Record<string, number>): void {
   for (const [field, value] of Object.entries(values)) {
     assertNumberUpdateValue("$mul", field, value);
-    const current = getExistingNumber(document, field, "$mul");
-    document[field] = current * value;
+    const current = getNumberIfPresent(document, field, "$mul");
+    document[field] = current === undefined ? 0 : current * value;
   }
 }
 
@@ -142,17 +142,21 @@ function applyCurrentDate(document: DocumentRecord, values: Record<string, Curre
   }
 }
 
+/** Appends a value to an array. A missing field becomes a one-element array. */
 function applyPush(document: DocumentRecord, values: Record<string, DocumentValue>): void {
   for (const [field, value] of Object.entries(values)) {
-    const current = getExistingArray(document, field, "$push");
+    const current = getArrayIfPresent(document, field, "$push") ?? [];
     document[field] = [...current, value];
   }
 }
 
-/** Appends a value to an existing array only when no deep-equal element is already present. */
+/**
+ * Appends a value to an array only when no deep-equal element is already
+ * present. A missing field becomes a one-element array.
+ */
 function applyAddToSet(document: DocumentRecord, values: Record<string, DocumentValue>): void {
   for (const [field, value] of Object.entries(values)) {
-    const current = getExistingArray(document, field, "$addToSet");
+    const current = getArrayIfPresent(document, field, "$addToSet") ?? [];
 
     if (!current.some((element) => valuesEqual(element, value))) {
       document[field] = [...current, value];
@@ -212,6 +216,33 @@ function applyPullAll(document: DocumentRecord, values: Record<string, DocumentV
   }
 }
 
+/**
+ * Whether an update operator has to create `field` (MongoDB semantics).
+ *
+ * `null` is a value, not a missing field: the callers reject it like any other
+ * value of the wrong type. A missing dotted name is refused, because
+ * pocket-db has no dot notation: creating a literal `"a.b"` key next to `a`
+ * would silently store the value in the wrong place.
+ */
+function isMissingField(document: DocumentRecord, field: string, operator: string): boolean {
+  if (Object.hasOwn(document, field) && document[field] !== undefined) {
+    return false;
+  }
+
+  if (field.includes(".")) {
+    throw new Error(
+      `Cannot apply ${operator} to "${field}": the field does not exist, and dot notation is not supported in updates.`
+    );
+  }
+
+  return true;
+}
+
+/** Returns the array stored in `field`, or `undefined` when the field is missing. */
+function getArrayIfPresent(document: DocumentRecord, field: string, operator: string): DocumentValue[] | undefined {
+  return isMissingField(document, field, operator) ? undefined : getExistingArray(document, field, operator);
+}
+
 function getExistingArray(document: DocumentRecord, field: string, operator: string): DocumentValue[] {
   const current = document[field];
 
@@ -222,7 +253,12 @@ function getExistingArray(document: DocumentRecord, field: string, operator: str
   return current;
 }
 
-function getExistingNumber(document: DocumentRecord, field: string, operator: string): number {
+/** Returns the number stored in `field`, or `undefined` when the field is missing. */
+function getNumberIfPresent(document: DocumentRecord, field: string, operator: string): number | undefined {
+  if (isMissingField(document, field, operator)) {
+    return undefined;
+  }
+
   const current = document[field];
 
   if (typeof current !== "number") {

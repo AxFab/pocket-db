@@ -80,26 +80,90 @@ describe("document update evaluation", () => {
     });
   });
 
-  it("rejects numeric updates on missing or non-number fields", () => {
-    assert.throws(
-      () => updateDocument({ count: "2" }, { $inc: { count: 1 } }),
-      /expected an existing number field/
-    );
-    assert.throws(
-      () => updateDocument({}, { $min: { count: 1 } }),
-      /expected an existing number field/
-    );
+  // ── missing fields ────────────────────────────────────────────────────
+
+  it("creates a missing field, like MongoDB", () => {
+    const document = { name: "Ada" };
+    const updated = updateDocument(document, {
+      $inc: { count: 3 },
+      $mul: { price: 2.5 },
+      $min: { low: 5 },
+      $max: { high: 20 },
+      $push: { log: "created" },
+      $addToSet: { tags: "engine" }
+    });
+
+    assert.deepEqual(updated, {
+      name: "Ada",
+      count: 3,
+      price: 0,
+      low: 5,
+      high: 20,
+      log: ["created"],
+      tags: ["engine"]
+    });
+    assert.deepEqual(document, { name: "Ada" });
   });
 
-  it("rejects push updates on missing or non-array fields", () => {
-    assert.throws(
-      () => updateDocument({ tags: "engine" }, { $push: { tags: "storage" } }),
-      /expected an existing array field/
-    );
-    assert.throws(
-      () => updateDocument({}, { $push: { tags: "storage" } }),
-      /expected an existing array field/
-    );
+  it("creates a missing field with a value the comparison would otherwise reject", () => {
+    assert.deepEqual(updateDocument({}, { $min: { low: Infinity } }), { low: Infinity });
+    assert.deepEqual(updateDocument({}, { $max: { high: -5 } }), { high: -5 });
+    // 0, not -0: a negative factor must not leak a negative zero.
+    assert.ok(Object.is(updateDocument({}, { $mul: { price: -2 } }).price, 0));
+  });
+
+  it("creates a field named like an Object.prototype member", () => {
+    assert.deepEqual(updateDocument({}, { $inc: { constructor: 1 } }), { constructor: 1 });
+    assert.deepEqual(updateDocument({}, { $push: { toString: "x" } }), { toString: ["x"] });
+  });
+
+  it("still validates the update value when the field is missing", () => {
+    for (const operator of ["$inc", "$mul", "$min", "$max"]) {
+      assert.throws(
+        () => updateDocument({}, { [operator]: { count: "1" } } as never),
+        /update value must be a number/,
+        operator
+      );
+    }
+  });
+
+  it("rejects null and other non-number values: null is not a missing field", () => {
+    for (const operator of ["$inc", "$mul", "$min", "$max"]) {
+      for (const count of ["2", null, [1]]) {
+        assert.throws(
+          () => updateDocument({ count }, { [operator]: { count: 1 } } as never),
+          /expected an existing number field/,
+          `${operator} on ${JSON.stringify(count)}`
+        );
+      }
+    }
+  });
+
+  it("rejects null and other non-array values: null is not a missing field", () => {
+    for (const operator of ["$push", "$addToSet"]) {
+      for (const tags of ["engine", null, 1]) {
+        assert.throws(
+          () => updateDocument({ tags }, { [operator]: { tags: "storage" } } as never),
+          /expected an existing array field/,
+          `${operator} on ${JSON.stringify(tags)}`
+        );
+      }
+    }
+  });
+
+  it("does not create a literal key for a dotted path", () => {
+    const document = { stats: { views: 1 } };
+
+    for (const operator of ["$inc", "$mul", "$min", "$max", "$push", "$addToSet"]) {
+      assert.throws(
+        () => updateDocument(document, { [operator]: { "stats.views": 1 } } as never),
+        /dot notation is not supported/,
+        operator
+      );
+    }
+
+    // A key that really contains a dot is still updated.
+    assert.deepEqual(updateDocument({ "a.b": 1 }, { $inc: { "a.b": 1 } }), { "a.b": 2 });
   });
 
   // ── $mul ──────────────────────────────────────────────────────────────
@@ -109,15 +173,7 @@ describe("document update evaluation", () => {
     assert.deepEqual(updated, { price: 25, qty: 0 });
   });
 
-  it("rejects $mul on missing or non-number fields", () => {
-    assert.throws(
-      () => updateDocument({ price: "10" }, { $mul: { price: 2 } }),
-      /expected an existing number field/
-    );
-    assert.throws(
-      () => updateDocument({}, { $mul: { price: 2 } }),
-      /expected an existing number field/
-    );
+  it("rejects a $mul factor that is not a number", () => {
     assert.throws(
       () => updateDocument({ price: 10 }, { $mul: { price: "2" } } as never),
       /update value must be a number/
@@ -212,13 +268,6 @@ describe("document update evaluation", () => {
     const updated = updateDocument(document, { $addToSet: { tags: "storage" } });
     assert.deepEqual(updated, { tags: ["engine", { kind: "io" }, "storage"] });
     assert.deepEqual(document, { tags: ["engine", { kind: "io" }] });
-  });
-
-  it("rejects $addToSet on missing or non-array fields", () => {
-    assert.throws(
-      () => updateDocument({}, { $addToSet: { tags: "x" } }),
-      /expected an existing array field/
-    );
   });
 
   // ── $pop ──────────────────────────────────────────────────────────────

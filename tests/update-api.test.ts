@@ -149,6 +149,53 @@ describe("Collection updateOne and updateMany", () => {
     second.close();
   });
 
+  it("creates missing fields, indexes them and keeps them after reopening", () => {
+    const path = join(createTempDirectory(), "test.pdb");
+    const db = pocketDb({ path });
+    const users = db.collection("users");
+    users.createIndex("loginCount", { type: "number" });
+    users.createIndex("tags", { type: "string" });
+    // Only Grace has the fields: one missing field used to reject the whole batch.
+    users.insertMany([{ name: "Ada" }, { name: "Grace", loginCount: 4, tags: ["admin"] }]);
+
+    const result = users.updateMany({}, { $inc: { loginCount: 1 }, $push: { tags: "seen" } });
+    assert.equal(result.modifiedCount, 2);
+
+    const check = (collection: typeof users): void => {
+      assert.deepEqual(
+        collection.find({ tags: "seen" }).sort({ name: 1 }).toArray().map(({ name, loginCount, tags }) => ({ name, loginCount, tags })),
+        [
+          { name: "Ada", loginCount: 1, tags: ["seen"] },
+          { name: "Grace", loginCount: 5, tags: ["admin", "seen"] }
+        ]
+      );
+      assert.equal(collection.findOne({ loginCount: 1 })?.name, "Ada");
+    };
+
+    check(users);
+    db.close();
+
+    const reopened = pocketDb({ path });
+    check(reopened.collection("users"));
+    reopened.close();
+  });
+
+  it("checks unique indexes on a field created by an update", () => {
+    const path = join(createTempDirectory(), "test.pdb");
+    const db = pocketDb({ path });
+    const users = db.collection("users");
+    users.createIndex("code", { type: "number", unique: true });
+    users.insertOne({ name: "Ada", code: 1 });
+    const { insertedId } = users.insertOne({ name: "Grace" });
+    const sizeBefore = statSync(path).size;
+
+    assert.throws(() => users.updateOne(insertedId, { $inc: { code: 1 } }), /unique/i);
+    assert.equal(statSync(path).size, sizeBefore);
+    assert.deepEqual(users.findOne({ _id: insertedId }), { _id: insertedId, name: "Grace" });
+
+    db.close();
+  });
+
   it("rejects updates that mutate _id", () => {
     const path = join(createTempDirectory(), "test.pdb");
     const db = pocketDb({ path });
